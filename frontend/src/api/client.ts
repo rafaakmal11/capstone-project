@@ -64,6 +64,24 @@ export function getLatestFrameUrl(cacheKey?: number): string {
   return `${API_BASE}/api/stream/frame${suffix}`;
 }
 
+export function getSourcePreviewUrl(source: string, sourceType: string): string {
+  const query = new URLSearchParams({
+    source,
+    source_type: sourceType,
+  });
+  return `${API_BASE}/api/sources/preview?${query.toString()}`;
+}
+
+export function formatSourceOptionLabel(src: VideoSourceItem): string {
+  const sizePart =
+    src.size_bytes !== null && src.size_bytes > 0
+      ? ` (${(src.size_bytes / (1024 * 1024)).toFixed(1)} MB)`
+      : "";
+  if (src.source_type === "webcam") return `Live Camera: ${src.label}`;
+  if (src.source_type === "upload") return `Uploaded: ${src.label}${sizePart}`;
+  return `Sample: ${src.label}${sizePart}`;
+}
+
 export function getWebSocketUrl(): string {
   if (API_BASE) {
     return `${API_BASE.replace(/^http/, "ws")}/ws/live`;

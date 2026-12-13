@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { api } from "../api/client";
+import { useEffect, useMemo, useState } from "react";
+import { api, formatSourceOptionLabel } from "../api/client";
 import { GeometryEditor } from "../components/GeometryEditor";
 import { PlayIcon, ResetIcon, UploadIcon } from "../components/Icons";
 import { StateBanner } from "../components/StateBanner";
@@ -21,6 +21,7 @@ export function SettingsPage({
   onStateUpdate,
   onGoToLive,
 }: SettingsPageProps) {
+  const [savedConfig, setSavedConfig] = useState<PipelineConfig | null>(liveState?.config ?? null);
   const [draft, setDraft] = useState<PipelineConfig | null>(liveState?.config ?? null);
   const [sources, setSources] = useState<VideoSourceItem[]>([]);
   const [selectedSourceId, setSelectedSourceId] = useState<string>("");
@@ -40,10 +41,15 @@ export function SettingsPage({
       try {
         const [cfg, srcList] = await Promise.all([api.getConfig(), api.listSources()]);
         if (!active) return;
+        setSavedConfig(cfg);
         setDraft(cfg);
         setSources(srcList);
         setSelectedSourceId((prev) => {
           if (prev && srcList.some((s) => s.id === prev)) return prev;
+          if (liveState?.source_label) {
+            const runningMatch = srcList.find((s) => s.source === liveState.source_label);
+            if (runningMatch) return runningMatch.id;
+          }
           const preferred = srcList.find((s) => s.source === "sample_video.mp4") ?? srcList[0];
           return preferred ? preferred.id : "";
         });
@@ -62,15 +68,32 @@ export function SettingsPage({
     return () => {
       active = false;
     };
-  }, []);
+  }, [liveState?.source_label]);
 
-  const handleSaveConfig = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const isDirty = useMemo(() => {
+    if (!draft || !savedConfig) return false;
+    return JSON.stringify(draft) !== JSON.stringify(savedConfig);
+  }, [draft, savedConfig]);
+
+  const selectedSource = sources.find((s) => s.id === selectedSourceId) ?? null;
+  const thresholdGapInvalid =
+    draft !== null && draft.analysis.medium_threshold >= draft.analysis.high_threshold;
+
+  const handleSaveConfig = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
     if (!draft) return;
+    if (thresholdGapInvalid) {
+      setFeedback({
+        kind: "error",
+        text: "Moderate threshold must be lower than Congested threshold.",
+      });
+      return;
+    }
     setSaving(true);
     setFeedback(null);
     try {
       const updated = await api.updateConfig(draft);
+      setSavedConfig(updated);
       setDraft(updated);
       try {
         const current = await api.getCurrentSession();
@@ -80,7 +103,7 @@ export function SettingsPage({
       }
       setFeedback({
         kind: "success",
-        text: "Pipeline settings saved and applied to the active worker.",
+        text: "Settings saved and applied immediately to the monitoring pipeline.",
       });
     } catch (err) {
       setFeedback({
@@ -92,11 +115,19 @@ export function SettingsPage({
     }
   };
 
+  const handleDiscardChanges = () => {
+    if (savedConfig) {
+      setDraft(savedConfig);
+      setFeedback(null);
+    }
+  };
+
   const handleResetDefaults = async () => {
     setSaving(true);
     setFeedback(null);
     try {
       const resetCfg = await api.resetConfig();
+      setSavedConfig(resetCfg);
       setDraft(resetCfg);
       try {
         const current = await api.getCurrentSession();
@@ -106,7 +137,7 @@ export function SettingsPage({
       }
       setFeedback({
         kind: "success",
-        text: "Configuration restored to backend defaults.",
+        text: "All settings restored to factory defaults.",
       });
     } catch (err) {
       setFeedback({
@@ -121,7 +152,7 @@ export function SettingsPage({
   const handleUpload = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!uploadFile) {
-      setFeedback({ kind: "error", text: "Choose a local video file before uploading." });
+      setFeedback({ kind: "error", text: "Choose a local video file before clicking Upload." });
       return;
     }
     setUploading(true);
@@ -134,7 +165,7 @@ export function SettingsPage({
       setUploadFile(null);
       setFeedback({
         kind: "success",
-        text: `Uploaded ${res.filename} (${res.metadata.width}x${res.metadata.height} @ ${res.metadata.fps.toFixed(1)} FPS). Ready to start monitoring.`,
+        text: `Uploaded ${res.filename} (${res.metadata.width}x${res.metadata.height} @ ${res.metadata.fps.toFixed(1)} FPS). Preview loaded below.`,
       });
     } catch (err) {
       setFeedback({
@@ -147,15 +178,19 @@ export function SettingsPage({
   };
 
   const handleStartSelected = async () => {
-    const chosen = sources.find((s) => s.id === selectedSourceId);
-    if (!chosen) return;
+    if (!selectedSource) return;
     setStartingSource(true);
     setFeedback(null);
     try {
+      if (isDirty && draft && !thresholdGapInvalid) {
+        const updated = await api.updateConfig(draft);
+        setSavedConfig(updated);
+        setDraft(updated);
+      }
       const next = await api.startSession({
-        source: chosen.source,
-        source_type: chosen.source_type,
-        loop_file: chosen.source_type !== "webcam",
+        source: selectedSource.source,
+        source_type: selectedSource.source_type,
+        loop_file: selectedSource.source_type !== "webcam",
         realtime_pace: true,
       });
       onStateUpdate(next);
@@ -173,33 +208,36 @@ export function SettingsPage({
   if (loading || !draft) {
     return (
       <div className="flex flex-col gap-5">
-        <h1 className="text-xl sm:text-2xl font-semibold m-0">Pipeline Settings</h1>
+        <h1 className="text-2xl font-bold m-0">Monitoring Settings</h1>
         {feedback?.kind === "error" ? (
           <StateBanner variant="error" title="Settings unavailable" description={feedback.text} />
         ) : (
           <StateBanner
             variant="loading"
-            title="Loading pipeline configuration"
-            description="Fetching detector parameters, ROI geometry, and available video sources from the backend."
+            title="Loading monitoring settings"
+            description="Fetching detector parameters, road zone geometry, and video sources."
           />
         )}
       </div>
     );
   }
 
+  const medPct = Math.max(0, Math.min(100, draft.analysis.medium_threshold));
+  const highPct = Math.max(medPct, Math.min(100, draft.analysis.high_threshold));
+
   return (
-    <div className="flex flex-col gap-5">
+    <div className="flex flex-col gap-6">
       <div>
-        <h1 className="text-xl sm:text-2xl font-semibold m-0">Pipeline Settings</h1>
-        <p className="text-sm m-0 mt-1" style={{ color: "var(--text-secondary)" }}>
-          Configure video sources, YOLO detection parameters, virtual counting line placement, ROI polygon, and traffic thresholds.
+        <h1 className="text-2xl font-bold m-0">Monitoring Settings</h1>
+        <p className="text-sm sm:text-base m-0 mt-1" style={{ color: "var(--text-secondary)" }}>
+          Select a video source to preview the road, adjust the counting line and ROI zone visually, and tune detection sensitivity.
         </p>
       </div>
 
       {feedback ? (
         <StateBanner
-          variant={feedback.kind === "error" ? "error" : "empty"}
-          title={feedback.kind === "error" ? "Action failed" : "Updated"}
+          variant={feedback.kind}
+          title={feedback.kind === "error" ? "Could not apply setting" : "Settings updated"}
           description={feedback.text}
           action={
             <button type="button" onClick={() => setFeedback(null)} className="btn-secondary">
@@ -209,20 +247,20 @@ export function SettingsPage({
         />
       ) : null}
 
-      {/* Video source selection & upload */}
-      <section className="panel-surface p-4 flex flex-col gap-4">
+      {/* Step 1: Choose or upload video source */}
+      <section className="panel-surface p-5 flex flex-col gap-4">
         <div>
-          <h2 className="text-base font-semibold m-0">Video Source &amp; Upload</h2>
-          <p className="text-xs m-0 mt-0.5" style={{ color: "var(--text-secondary)" }}>
-            Select a sample clip, uploaded recording, or local webcam, or upload a new traffic video (.mp4, .avi, .mov, .mkv, .webm).
+          <h2 className="text-lg font-semibold m-0">1. Video Source &amp; Upload</h2>
+          <p className="text-sm m-0 mt-1" style={{ color: "var(--text-secondary)" }}>
+            Picking a video here also updates the road preview canvas below so you can align the counting line before starting.
           </p>
         </div>
 
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
           <div className="flex flex-col gap-3">
             <div>
-              <label htmlFor="settings-source-select" className="block text-xs font-medium mb-1.5">
-                Available Video Sources
+              <label htmlFor="settings-source-select" className="block text-sm font-semibold mb-1.5">
+                Preview &amp; Target Video Source
               </label>
               <select
                 id="settings-source-select"
@@ -232,7 +270,7 @@ export function SettingsPage({
               >
                 {sources.map((src) => (
                   <option key={src.id} value={src.id}>
-                    [{src.source_type}] {src.label}
+                    {formatSourceOptionLabel(src)}
                   </option>
                 ))}
               </select>
@@ -241,19 +279,25 @@ export function SettingsPage({
               <button
                 type="button"
                 onClick={handleStartSelected}
-                disabled={startingSource || !selectedSourceId}
+                disabled={startingSource || !selectedSourceId || thresholdGapInvalid}
                 className="btn-primary"
               >
                 <PlayIcon />
-                <span>{startingSource ? "Starting..." : "Start Source on Live Monitor"}</span>
+                <span>
+                  {startingSource
+                    ? "Starting..."
+                    : isDirty
+                      ? "Save Settings & Start Monitoring"
+                      : "Start Monitoring This Source"}
+                </span>
               </button>
             </div>
           </div>
 
           <form onSubmit={handleUpload} className="flex flex-col gap-3">
             <div>
-              <label htmlFor="video-upload-input" className="block text-xs font-medium mb-1.5">
-                Upload Traffic Video File
+              <label htmlFor="video-upload-input" className="block text-sm font-semibold mb-1.5">
+                Upload New Traffic Video (.mp4, .mov, .avi, .mkv, .webm)
               </label>
               <input
                 id="video-upload-input"
@@ -266,91 +310,70 @@ export function SettingsPage({
             <div>
               <button type="submit" disabled={uploading || !uploadFile} className="btn-secondary">
                 <UploadIcon />
-                <span>{uploading ? "Uploading & Validating..." : "Upload Video"}</span>
+                <span>{uploading ? "Uploading & Checking Video..." : "Upload Video File"}</span>
               </button>
             </div>
           </form>
         </div>
       </section>
 
-      {/* Main configuration form */}
-      <form onSubmit={handleSaveConfig} className="flex flex-col gap-5">
-        <section className="panel-surface p-4 flex flex-col gap-4">
+      {/* Step 2 & 3: Main configuration form */}
+      <form onSubmit={handleSaveConfig} className="flex flex-col gap-6">
+        <section className="panel-surface p-5 flex flex-col gap-4">
           <div>
-            <h2 className="text-base font-semibold m-0">Virtual Counting Line &amp; Monitoring ROI</h2>
-            <p className="text-xs m-0 mt-0.5" style={{ color: "var(--text-secondary)" }}>
-              Coordinates are normalized to [0.00, 1.00] so geometry adapts automatically to any video resolution.
+            <h2 className="text-lg font-semibold m-0">2. Counting Line &amp; Monitored Road Zone (ROI)</h2>
+            <p className="text-sm m-0 mt-1" style={{ color: "var(--text-secondary)" }}>
+              Vehicles are counted when they cross the amber line, and traffic density is measured strictly inside the green polygon zone.
             </p>
           </div>
 
           <GeometryEditor
             countingLine={draft.counting_line}
             roi={draft.roi}
+            previewSource={selectedSource}
             frameSeq={liveState?.frame_seq ?? 0}
             onChangeLine={(counting_line) => setDraft({ ...draft, counting_line })}
             onChangeRoi={(roi) => setDraft({ ...draft, roi })}
           />
         </section>
 
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-          {/* Detector parameters */}
-          <section className="panel-surface p-4 flex flex-col gap-4">
-            <h2 className="text-base font-semibold m-0">YOLOv8 Detection &amp; Performance</h2>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label htmlFor="cfg-model" className="block text-xs font-medium mb-1.5">
-                  Model Preset
-                </label>
-                <select
-                  id="cfg-model"
-                  className="control-input"
-                  value={draft.detection.model_name}
-                  onChange={(e) =>
-                    setDraft({
-                      ...draft,
-                      detection: { ...draft.detection, model_name: e.target.value as ModelPreset },
-                    })
-                  }
-                >
-                  <option value="yolov8n">yolov8n (Fastest / Default)</option>
-                  <option value="yolov8s">yolov8s (Higher Recall)</option>
-                </select>
-              </div>
-
-              <div>
-                <label htmlFor="cfg-imgsz" className="block text-xs font-medium mb-1.5">
-                  Inference Resolution
-                </label>
-                <select
-                  id="cfg-imgsz"
-                  className="control-input font-mono-num"
-                  value={draft.detection.imgsz}
-                  onChange={(e) =>
-                    setDraft({
-                      ...draft,
-                      detection: {
-                        ...draft.detection,
-                        imgsz: Number(e.target.value) as 320 | 480 | 640 | 960,
-                      },
-                    })
-                  }
-                >
-                  <option value={320}>320 px</option>
-                  <option value={480}>480 px</option>
-                  <option value={640}>640 px (Default)</option>
-                  <option value={960}>960 px</option>
-                </select>
-              </div>
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          {/* Essential Detector Settings */}
+          <section className="panel-surface p-5 flex flex-col gap-4">
+            <div>
+              <h2 className="text-lg font-semibold m-0">3. Vehicle Detection</h2>
+              <p className="text-sm m-0 mt-1" style={{ color: "var(--text-secondary)" }}>
+                Choose between maximum speed or higher sensitivity for distant vehicles.
+              </p>
             </div>
 
             <div>
-              <div className="flex items-center justify-between text-xs mb-1.5">
-                <label htmlFor="cfg-conf" className="font-medium">
-                  Confidence Threshold
+              <label htmlFor="cfg-model" className="block text-sm font-semibold mb-1.5">
+                YOLOv8 Model Preset
+              </label>
+              <select
+                id="cfg-model"
+                className="control-input"
+                value={draft.detection.model_name}
+                onChange={(e) =>
+                  setDraft({
+                    ...draft,
+                    detection: { ...draft.detection, model_name: e.target.value as ModelPreset },
+                  })
+                }
+              >
+                <option value="yolov8n">YOLOv8n (Fastest, recommended for most laptops)</option>
+                <option value="yolov8s">YOLOv8s (Better accuracy for distant trucks &amp; buses)</option>
+              </select>
+            </div>
+
+            <div>
+              <div className="flex items-center justify-between text-sm mb-1">
+                <label htmlFor="cfg-conf" className="font-semibold">
+                  Detection Confidence Threshold
                 </label>
-                <span className="font-mono-num font-semibold">
-                  {draft.detection.conf_threshold.toFixed(2)}
+                <span className="font-mono-num font-bold text-base">
+                  {Math.round(draft.detection.conf_threshold * 100)}% ({draft.detection.conf_threshold.toFixed(2)})
                 </span>
               </div>
               <input
@@ -371,103 +394,52 @@ export function SettingsPage({
                 }
                 className="w-full min-h-[44px]"
               />
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label htmlFor="cfg-stride" className="block text-xs font-medium mb-1.5">
-                  Frame Stride (1 = every frame)
-                </label>
-                <input
-                  id="cfg-stride"
-                  type="number"
-                  min={1}
-                  max={10}
-                  className="control-input font-mono-num"
-                  value={draft.detection.frame_stride}
-                  onChange={(e) =>
-                    setDraft({
-                      ...draft,
-                      detection: {
-                        ...draft.detection,
-                        frame_stride: Math.max(1, Math.min(10, Number(e.target.value) || 1)),
-                      },
-                    })
-                  }
-                />
-              </div>
-
-              <div>
-                <label htmlFor="cfg-trail" className="block text-xs font-medium mb-1.5">
-                  Trajectory History (frames)
-                </label>
-                <input
-                  id="cfg-trail"
-                  type="number"
-                  min={2}
-                  max={120}
-                  className="control-input font-mono-num"
-                  value={draft.max_trajectory_length}
-                  onChange={(e) =>
-                    setDraft({
-                      ...draft,
-                      max_trajectory_length: Math.max(2, Math.min(120, Number(e.target.value) || 30)),
-                    })
-                  }
-                />
+              <div
+                className="flex justify-between text-xs"
+                style={{ color: "var(--text-secondary)" }}
+              >
+                <span>Lower (detects more distant vehicles)</span>
+                <span>Higher (fewer false detections)</span>
               </div>
             </div>
           </section>
 
-          {/* Traffic density & condition thresholds */}
-          <section className="panel-surface p-4 flex flex-col gap-4">
-            <h2 className="text-base font-semibold m-0">Density &amp; Condition Classification</h2>
+          {/* Essential Density & Traffic Condition Thresholds */}
+          <section className="panel-surface p-5 flex flex-col gap-4">
+            <div>
+              <h2 className="text-lg font-semibold m-0">4. Traffic Condition Thresholds</h2>
+              <p className="text-sm m-0 mt-1" style={{ color: "var(--text-secondary)" }}>
+                Set how many vehicles fill the road zone and when traffic becomes Moderate or Congested.
+              </p>
+            </div>
+
+            <div>
+              <label htmlFor="cfg-cap" className="block text-sm font-semibold mb-1">
+                Road Zone Capacity (vehicles)
+              </label>
+              <p className="text-xs m-0 mb-2" style={{ color: "var(--text-secondary)" }}>
+                Approximate number of vehicles inside the green ROI zone when lanes feel full.
+              </p>
+              <input
+                id="cfg-cap"
+                type="number"
+                min={1}
+                max={200}
+                className="control-input font-mono-num"
+                value={draft.roi.capacity_vehicles}
+                onChange={(e) =>
+                  setDraft({
+                    ...draft,
+                    roi: { ...draft.roi, capacity_vehicles: Number(e.target.value) || 1 },
+                  })
+                }
+              />
+            </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label htmlFor="cfg-cap" className="block text-xs font-medium mb-1.5">
-                  ROI Capacity (vehicles)
-                </label>
-                <input
-                  id="cfg-cap"
-                  type="number"
-                  min={1}
-                  max={200}
-                  className="control-input font-mono-num"
-                  value={draft.roi.capacity_vehicles}
-                  onChange={(e) =>
-                    setDraft({
-                      ...draft,
-                      roi: { ...draft.roi, capacity_vehicles: Number(e.target.value) || 1 },
-                    })
-                  }
-                />
-              </div>
-
-              <div>
-                <label htmlFor="cfg-sat" className="block text-xs font-medium mb-1.5">
-                  Saturation Occupancy (0.05-1.0)
-                </label>
-                <input
-                  id="cfg-sat"
-                  type="number"
-                  step="0.05"
-                  min={0.05}
-                  max={1.0}
-                  className="control-input font-mono-num"
-                  value={draft.roi.saturation_occupancy}
-                  onChange={(e) =>
-                    setDraft({
-                      ...draft,
-                      roi: { ...draft.roi, saturation_occupancy: Number(e.target.value) || 0.45 },
-                    })
-                  }
-                />
-              </div>
-
-              <div>
-                <label htmlFor="cfg-med" className="block text-xs font-medium mb-1.5">
-                  Medium / Moderate Threshold
+                <label htmlFor="cfg-med" className="block text-sm font-semibold mb-1.5">
+                  Moderate starts at (0-100)
                 </label>
                 <input
                   id="cfg-med"
@@ -475,6 +447,7 @@ export function SettingsPage({
                   step="1"
                   min={5}
                   max={95}
+                  aria-invalid={thresholdGapInvalid}
                   className="control-input font-mono-num"
                   value={draft.analysis.medium_threshold}
                   onChange={(e) =>
@@ -487,8 +460,8 @@ export function SettingsPage({
               </div>
 
               <div>
-                <label htmlFor="cfg-high" className="block text-xs font-medium mb-1.5">
-                  High / Congested Threshold
+                <label htmlFor="cfg-high" className="block text-sm font-semibold mb-1.5">
+                  Congested starts at (0-100)
                 </label>
                 <input
                   id="cfg-high"
@@ -496,6 +469,7 @@ export function SettingsPage({
                   step="1"
                   min={10}
                   max={100}
+                  aria-invalid={thresholdGapInvalid}
                   className="control-input font-mono-num"
                   value={draft.analysis.high_threshold}
                   onChange={(e) =>
@@ -506,83 +480,249 @@ export function SettingsPage({
                   }
                 />
               </div>
-
-              <div>
-                <label htmlFor="cfg-ema" className="block text-xs font-medium mb-1.5">
-                  EMA Smoothing Alpha (0.01-1.0)
-                </label>
-                <input
-                  id="cfg-ema"
-                  type="number"
-                  step="0.05"
-                  min={0.01}
-                  max={1.0}
-                  className="control-input font-mono-num"
-                  value={draft.analysis.ema_alpha}
-                  onChange={(e) =>
-                    setDraft({
-                      ...draft,
-                      analysis: { ...draft.analysis, ema_alpha: Number(e.target.value) },
-                    })
-                  }
-                />
-              </div>
-
-              <div>
-                <label htmlFor="cfg-hyst" className="block text-xs font-medium mb-1.5">
-                  Downward Hysteresis Margin
-                </label>
-                <input
-                  id="cfg-hyst"
-                  type="number"
-                  step="0.5"
-                  min={0}
-                  max={20}
-                  className="control-input font-mono-num"
-                  value={draft.analysis.hysteresis}
-                  onChange={(e) =>
-                    setDraft({
-                      ...draft,
-                      analysis: { ...draft.analysis, hysteresis: Number(e.target.value) },
-                    })
-                  }
-                />
-              </div>
             </div>
 
-            <label className="inline-flex items-center gap-2.5 min-h-[44px] text-sm">
-              <input
-                type="checkbox"
-                checked={draft.analysis.enable_speed_congestion_boost}
-                onChange={(e) =>
-                  setDraft({
-                    ...draft,
-                    analysis: {
-                      ...draft.analysis,
-                      enable_speed_congestion_boost: e.target.checked,
-                    },
-                  })
-                }
-                className="w-4 h-4"
-              />
-              <span>Apply congestion boost when vehicles inside ROI are nearly stationary</span>
-            </label>
+            {thresholdGapInvalid ? (
+              <p className="text-sm font-medium m-0" role="alert" style={{ color: "var(--state-congested-text)" }}>
+                Moderate threshold must be strictly lower than Congested threshold.
+              </p>
+            ) : (
+              <div>
+                <div className="h-3 w-full rounded-[3px] overflow-hidden flex">
+                  <div
+                    style={{
+                      width: `${medPct}%`,
+                      backgroundColor: "var(--state-smooth-bar)",
+                    }}
+                  />
+                  <div
+                    style={{
+                      width: `${highPct - medPct}%`,
+                      backgroundColor: "var(--state-moderate-bar)",
+                    }}
+                  />
+                  <div
+                    style={{
+                      width: `${100 - highPct}%`,
+                      backgroundColor: "var(--state-congested-bar)",
+                    }}
+                  />
+                </div>
+                <div
+                  className="flex justify-between text-xs mt-1.5 font-mono-num"
+                  style={{ color: "var(--text-secondary)" }}
+                >
+                  <span>Smooth: 0-{medPct}</span>
+                  <span>Moderate: {medPct}-{highPct}</span>
+                  <span>Congested: {highPct}-100</span>
+                </div>
+              </div>
+            )}
           </section>
         </div>
 
-        <div className="flex flex-wrap items-center justify-end gap-3">
-          <button
-            type="button"
-            onClick={handleResetDefaults}
-            disabled={saving}
-            className="btn-secondary"
-          >
-            <ResetIcon />
-            <span>Reset Defaults</span>
-          </button>
-          <button type="submit" disabled={saving} className="btn-primary">
-            <span>{saving ? "Applying Settings..." : "Save & Apply Settings"}</span>
-          </button>
+        {/* Advanced algorithm parameters cleanly tucked into an expandable section */}
+        <details className="panel-surface p-5">
+          <summary className="text-base font-semibold select-none">
+            Advanced Performance &amp; Smoothing Parameters
+          </summary>
+          <p className="text-sm m-0 mt-1 mb-4" style={{ color: "var(--text-secondary)" }}>
+            Optional low-level controls for laptop CPU optimization and temporal smoothing math.
+          </p>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+            <div>
+              <label htmlFor="cfg-imgsz" className="block text-sm font-medium mb-1.5">
+                Inference Resolution
+              </label>
+              <select
+                id="cfg-imgsz"
+                className="control-input font-mono-num"
+                value={draft.detection.imgsz}
+                onChange={(e) =>
+                  setDraft({
+                    ...draft,
+                    detection: {
+                      ...draft.detection,
+                      imgsz: Number(e.target.value) as 320 | 480 | 640 | 960,
+                    },
+                  })
+                }
+              >
+                <option value={320}>320 px (Fastest CPU)</option>
+                <option value={480}>480 px (Balanced CPU)</option>
+                <option value={640}>640 px (Default)</option>
+                <option value={960}>960 px (High detail)</option>
+              </select>
+            </div>
+
+            <div>
+              <label htmlFor="cfg-stride" className="block text-sm font-medium mb-1.5">
+                Frame Stride (1 = every frame)
+              </label>
+              <input
+                id="cfg-stride"
+                type="number"
+                min={1}
+                max={10}
+                className="control-input font-mono-num"
+                value={draft.detection.frame_stride}
+                onChange={(e) =>
+                  setDraft({
+                    ...draft,
+                    detection: {
+                      ...draft.detection,
+                      frame_stride: Math.max(1, Math.min(10, Number(e.target.value) || 1)),
+                    },
+                  })
+                }
+              />
+            </div>
+
+            <div>
+              <label htmlFor="cfg-trail" className="block text-sm font-medium mb-1.5">
+                Trajectory Trail Length (frames)
+              </label>
+              <input
+                id="cfg-trail"
+                type="number"
+                min={2}
+                max={120}
+                className="control-input font-mono-num"
+                value={draft.max_trajectory_length}
+                onChange={(e) =>
+                  setDraft({
+                    ...draft,
+                    max_trajectory_length: Math.max(2, Math.min(120, Number(e.target.value) || 30)),
+                  })
+                }
+              />
+            </div>
+
+            <div>
+              <label htmlFor="cfg-sat" className="block text-sm font-medium mb-1.5">
+                Saturation Area Ratio (0.05-1.0)
+              </label>
+              <input
+                id="cfg-sat"
+                type="number"
+                step="0.05"
+                min={0.05}
+                max={1.0}
+                className="control-input font-mono-num"
+                value={draft.roi.saturation_occupancy}
+                onChange={(e) =>
+                  setDraft({
+                    ...draft,
+                    roi: { ...draft.roi, saturation_occupancy: Number(e.target.value) || 0.45 },
+                  })
+                }
+              />
+            </div>
+
+            <div>
+              <label htmlFor="cfg-ema" className="block text-sm font-medium mb-1.5">
+                EMA Smoothing Factor (0.01-1.0)
+              </label>
+              <input
+                id="cfg-ema"
+                type="number"
+                step="0.05"
+                min={0.01}
+                max={1.0}
+                className="control-input font-mono-num"
+                value={draft.analysis.ema_alpha}
+                onChange={(e) =>
+                  setDraft({
+                    ...draft,
+                    analysis: { ...draft.analysis, ema_alpha: Number(e.target.value) },
+                  })
+                }
+              />
+            </div>
+
+            <div>
+              <label htmlFor="cfg-hyst" className="block text-sm font-medium mb-1.5">
+                Hysteresis Margin (points)
+              </label>
+              <input
+                id="cfg-hyst"
+                type="number"
+                step="0.5"
+                min={0}
+                max={20}
+                className="control-input font-mono-num"
+                value={draft.analysis.hysteresis}
+                onChange={(e) =>
+                  setDraft({
+                    ...draft,
+                    analysis: { ...draft.analysis, hysteresis: Number(e.target.value) },
+                  })
+                }
+              />
+            </div>
+          </div>
+
+          <label className="inline-flex items-center gap-2.5 mt-4 min-h-[44px] text-sm font-medium">
+            <input
+              type="checkbox"
+              checked={draft.analysis.enable_speed_congestion_boost}
+              onChange={(e) =>
+                setDraft({
+                  ...draft,
+                  analysis: {
+                    ...draft.analysis,
+                    enable_speed_congestion_boost: e.target.checked,
+                  },
+                })
+              }
+              className="w-4 h-4"
+            />
+            <span>Add congestion boost when 4+ vehicles inside the ROI are nearly stopped</span>
+          </label>
+        </details>
+
+        {/* Sticky action bar so users never miss saving */}
+        <div
+          className="sticky bottom-16 sm:bottom-4 z-30 panel-surface p-4 flex flex-wrap items-center justify-between gap-3"
+          style={{
+            borderColor: isDirty ? "var(--accent-bg)" : "var(--border-subtle)",
+          }}
+        >
+          <span className="text-sm font-medium" style={{ color: isDirty ? "var(--accent-text)" : "var(--text-secondary)" }}>
+            {isDirty
+              ? "You have unsaved setting changes."
+              : "All settings are up to date with the running pipeline."}
+          </span>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            {isDirty ? (
+              <button
+                type="button"
+                onClick={handleDiscardChanges}
+                disabled={saving}
+                className="btn-secondary"
+              >
+                Discard Changes
+              </button>
+            ) : null}
+            <button
+              type="button"
+              onClick={handleResetDefaults}
+              disabled={saving}
+              className="btn-secondary"
+            >
+              <ResetIcon />
+              <span>Reset Defaults</span>
+            </button>
+            <button
+              type="submit"
+              disabled={saving || thresholdGapInvalid}
+              className="btn-primary"
+            >
+              <span>{saving ? "Saving..." : "Save & Apply Settings"}</span>
+            </button>
+          </div>
         </div>
       </form>
     </div>

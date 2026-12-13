@@ -168,11 +168,24 @@ def test_video_upload_and_sources_listing(monkeypatch, tmp_path: Path) -> None:
         uploaded_files = list(settings.uploads_dir.iterdir())
         assert len(uploaded_files) == 1  # Only the valid uploaded MP4 remains.
 
+        # Generated output_*.mp4 files in samples_dir must be excluded from input source listing.
+        _write_moving_box_video(settings.samples_dir / "output_annotated.mp4", frame_count=4)
+
         r_sources = client.get("/api/sources")
         assert r_sources.status_code == 200
         sources = r_sources.json()["sources"]
         kinds = {s["source_type"] for s in sources}
         assert {"sample", "upload", "webcam"}.issubset(kinds)
+        assert not any(s["source"] == "output_annotated.mp4" for s in sources)
+
+        # Raw unannotated preview frame works before any session starts.
+        r_prev = client.get(
+            "/api/sources/preview",
+            params={"source": "sample_road.mp4", "source_type": "sample"},
+        )
+        assert r_prev.status_code == 200
+        assert r_prev.headers["content-type"] == "image/jpeg"
+        assert r_prev.content[:2] == b"\xff\xd8"
 
 
 def test_session_streaming_websocket_reset_and_analytics(monkeypatch, tmp_path: Path) -> None:

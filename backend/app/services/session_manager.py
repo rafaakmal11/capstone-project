@@ -7,6 +7,7 @@ from typing import BinaryIO
 import uuid
 
 from ..config import AppSettings
+from ..cv.annotator import FrameAnnotator
 from ..cv.pipeline_worker import PipelineWorker, TrafficPipeline, WorkerStatus
 from ..cv.types import FrameAnalysisResult, PipelineConfig
 from ..cv.video_input import VideoInputManager, VideoSourceError, parse_video_source
@@ -271,7 +272,11 @@ class TrafficSessionManager:
 
         if self._settings.samples_dir.exists():
             for path in sorted(self._settings.samples_dir.iterdir()):
-                if path.is_file() and path.suffix.lower() in ALLOWED_VIDEO_EXTENSIONS:
+                if (
+                    path.is_file()
+                    and path.suffix.lower() in ALLOWED_VIDEO_EXTENSIONS
+                    and not path.name.lower().startswith("output_")
+                ):
                     items.append(
                         VideoSourceItemSchema(
                             id=f"sample:{path.name}",
@@ -404,6 +409,20 @@ class TrafficSessionManager:
             ),
             config=cfg_schema,
         )
+
+    def get_source_preview_jpeg(self, raw_source: str, source_type: str = "auto") -> bytes:
+        target, resolved_type, _, _ = self._resolve_source(raw_source, source_type)
+        if resolved_type == "webcam":
+            jpeg, _, _ = self.get_latest_frame()
+            if jpeg is not None:
+                return jpeg
+            raise InvalidSourceError("Start webcam monitoring first to capture a live camera preview frame.")
+
+        with VideoInputManager(target, loop_file=False) as mgr:
+            ok, frame, _, _ = mgr.read()
+            if not ok or frame is None:
+                raise InvalidSourceError(f"Unable to decode preview frame from {raw_source}")
+            return FrameAnnotator.encode_jpeg(frame, quality=self._settings.jpeg_quality)
 
     def get_latest_frame(self) -> tuple[bytes | None, int, WorkerStatus]:
         with self._lock:
