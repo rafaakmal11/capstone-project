@@ -4,8 +4,11 @@ __pycache__/
 *.py[cod]
 *.sqlite3
 *.db
+*.db-shm
+*.db-wal
 node_modules/
 dist/
+*.tsbuildinfo
 .env
 .antislop-pixel/
 backend/.ultralytics_cfg/

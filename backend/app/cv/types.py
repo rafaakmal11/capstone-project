@@ -30,6 +30,7 @@ class DetectionConfig:
     imgsz: int = 640
     frame_stride: int = 1
     prefer_directml: bool = True
+    prefer_mps: bool = True
 
     def __post_init__(self) -> None:
         if not 0.05 <= self.conf_threshold <= 0.95:

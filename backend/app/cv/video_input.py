@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 from pathlib import Path
+import sys
 import time
 import cv2
 import numpy as np
@@ -72,10 +73,19 @@ class VideoInputManager:
         target, is_camera, label = parse_video_source(self._raw_source)
 
         if is_camera and isinstance(target, int):
-            # Prefer DirectShow on Windows webcams to avoid Media Foundation startup hangs, falling back to default API.
-            cap = cv2.VideoCapture(target, cv2.CAP_DSHOW)
-            if not cap.isOpened():
-                cap.release()
+            if sys.platform == "win32":
+                # Prefer DirectShow on Windows webcams to avoid Media Foundation startup hangs.
+                cap = cv2.VideoCapture(target, cv2.CAP_DSHOW)
+                if not cap.isOpened():
+                    cap.release()
+                    cap = cv2.VideoCapture(target)
+            elif sys.platform == "darwin":
+                # Prefer AVFoundation on macOS webcams, falling back to OpenCV default.
+                cap = cv2.VideoCapture(target, cv2.CAP_AVFOUNDATION)
+                if not cap.isOpened():
+                    cap.release()
+                    cap = cv2.VideoCapture(target)
+            else:
                 cap = cv2.VideoCapture(target)
         else:
             cap = cv2.VideoCapture(target)
