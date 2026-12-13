@@ -1,19 +1,42 @@
 import { useEffect, useRef, useState } from "react";
 import { getLatestFrameUrl, getSourcePreviewUrl } from "../api/client";
-import type { CountingLineConfig, ROIConfig, VideoSourceItem } from "../types/traffic";
+import type { CountingZoneConfig, ROIConfig, VideoSourceItem } from "../types/traffic";
 
 interface GeometryEditorProps {
-  countingLine: CountingLineConfig;
+  countingZone: CountingZoneConfig;
   roi: ROIConfig;
   previewSource: VideoSourceItem | null;
   frameSeq: number;
-  onChangeLine: (next: CountingLineConfig) => void;
+  onChangeZone: (next: CountingZoneConfig) => void;
   onChangeRoi: (next: ROIConfig) => void;
 }
 
+type Corner = "tl" | "tr" | "bl" | "br";
+
 type DragTarget =
-  | { kind: "line"; end: "p1" | "p2" }
+  | { kind: "zone-corner"; corner: Corner }
+  | { kind: "zone-move"; start: [number, number]; origin: CountingZoneConfig }
   | { kind: "roi"; index: number };
+
+const MIN_SIDE = 0.03;
+const DEFAULT_ZONE = { x1: 0.15, y1: 0.58, x2: 0.85, y2: 0.74 };
+
+function dragCorner(zone: CountingZoneConfig, corner: Corner, pt: [number, number]): CountingZoneConfig {
+  let { x1, y1, x2, y2 } = zone;
+  if (corner === "tl" || corner === "bl") x1 = Math.min(pt[0], x2 - MIN_SIDE);
+  else x2 = Math.max(pt[0], x1 + MIN_SIDE);
+  if (corner === "tl" || corner === "tr") y1 = Math.min(pt[1], y2 - MIN_SIDE);
+  else y2 = Math.max(pt[1], y1 + MIN_SIDE);
+  return { ...zone, x1: clamp01(x1), y1: clamp01(y1), x2: clamp01(x2), y2: clamp01(y2) };
+}
+
+function moveZone(origin: CountingZoneConfig, dx: number, dy: number): CountingZoneConfig {
+  const w = origin.x2 - origin.x1;
+  const h = origin.y2 - origin.y1;
+  const x1 = Math.max(0, Math.min(1 - w, origin.x1 + dx));
+  const y1 = Math.max(0, Math.min(1 - h, origin.y1 + dy));
+  return { ...origin, x1: clamp01(x1), y1: clamp01(y1), x2: clamp01(x1 + w), y2: clamp01(y1 + h) };
+}
 
 const VB_W = 1000;
 const VB_H = 562.5;
@@ -23,11 +46,11 @@ function clamp01(val: number): number {
 }
 
 export function GeometryEditor({
-  countingLine,
+  countingZone,
   roi,
   previewSource,
   frameSeq,
-  onChangeLine,
+  onChangeZone,
   onChangeRoi,
 }: GeometryEditorProps) {
   const svgRef = useRef<SVGSVGElement | null>(null);
@@ -60,11 +83,10 @@ export function GeometryEditor({
     const pt = clientToNorm(e.clientX, e.clientY);
     if (!pt) return;
 
-    if (dragTarget.kind === "line") {
-      onChangeLine({
-        ...countingLine,
-        [dragTarget.end]: pt,
-      });
+    if (dragTarget.kind === "zone-corner") {
+      onChangeZone(dragCorner(countingZone, dragTarget.corner, pt));
+    } else if (dragTarget.kind === "zone-move") {
+      onChangeZone(moveZone(dragTarget.origin, pt[0] - dragTarget.start[0], pt[1] - dragTarget.start[1]));
     } else {
       const nextPoly = roi.polygon.map((existing, idx) =>
         idx === dragTarget.index ? pt : existing
@@ -80,13 +102,14 @@ export function GeometryEditor({
     setDragTarget(null);
   };
 
-  const handleLineNumberChange = (end: "p1" | "p2", axis: 0 | 1, raw: string) => {
+  const handleZoneNumberChange = (key: "x1" | "y1" | "x2" | "y2", raw: string) => {
     const num = Number(raw);
     if (Number.isNaN(num)) return;
-    const updated: [number, number] = [...countingLine[end]] as [number, number];
-    updated[axis] = clamp01(num);
-    onChangeLine({ ...countingLine, [end]: updated });
+    onChangeZone({ ...countingZone, [key]: clamp01(num) });
   };
+
+  const zoneIsValid =
+    countingZone.x2 - countingZone.x1 >= MIN_SIDE - 1e-9 && countingZone.y2 - countingZone.y1 >= MIN_SIDE - 1e-9;
 
   const handleRoiNumberChange = (index: number, axis: 0 | 1, raw: string) => {
     const num = Number(raw);
@@ -119,7 +142,7 @@ export function GeometryEditor({
     });
   };
 
-  const applyPreset = (preset: "trapezoid" | "center_lanes" | "full_frame" | "center_line") => {
+  const applyPreset = (preset: "trapezoid" | "center_lanes" | "full_frame" | "reset_box") => {
     if (preset === "trapezoid") {
       onChangeRoi({
         ...roi,
@@ -150,35 +173,28 @@ export function GeometryEditor({
           [0.03, 0.95],
         ],
       });
-    } else if (preset === "center_line") {
-      onChangeLine({
-        ...countingLine,
-        p1: [0.08, 0.64],
-        p2: [0.92, 0.64],
-      });
+    } else if (preset === "reset_box") {
+      onChangeZone({ ...countingZone, ...DEFAULT_ZONE });
     }
   };
 
-  const p1x = countingLine.p1[0] * VB_W;
-  const p1y = countingLine.p1[1] * VB_H;
-  const p2x = countingLine.p2[0] * VB_W;
-  const p2y = countingLine.p2[1] * VB_H;
-  const lx = p2x - p1x;
-  const ly = p2y - p1y;
-  const len = Math.hypot(lx, ly) || 1;
-  const sign = countingLine.invert_direction ? -1 : 1;
-  const nx = (-ly / len) * sign;
-  const ny = (lx / len) * sign;
-  const midX = (p1x + p2x) / 2;
-  const midY = (p1y + p2y) / 2;
-
+  const zx1 = countingZone.x1 * VB_W;
+  const zy1 = countingZone.y1 * VB_H;
+  const zx2 = countingZone.x2 * VB_W;
+  const zy2 = countingZone.y2 * VB_H;
+  const corners: { id: Corner; cx: number; cy: number }[] = [
+    { id: "tl", cx: zx1, cy: zy1 },
+    { id: "tr", cx: zx2, cy: zy1 },
+    { id: "bl", cx: zx1, cy: zy2 },
+    { id: "br", cx: zx2, cy: zy2 },
+  ];
   const roiPointsStr = roi.polygon
     .map(([x, y]) => `${(x * VB_W).toFixed(1)},${(y * VB_H).toFixed(1)}`)
     .join(" ");
 
   return (
     <div className="flex flex-col gap-4">
-      {/* Quick 1-click presets & polarity toggle */}
+      {/* Quick 1-click presets */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-sm font-medium mr-1" style={{ color: "var(--text-secondary)" }}>
@@ -207,24 +223,13 @@ export function GeometryEditor({
           </button>
           <button
             type="button"
-            onClick={() => applyPreset("center_line")}
+            onClick={() => applyPreset("reset_box")}
             className="btn-secondary text-sm px-3"
           >
-            Reset Line Position
+            Reset Scan Box
           </button>
         </div>
 
-        <label className="inline-flex items-center gap-2.5 min-h-[44px] text-sm font-medium">
-          <input
-            type="checkbox"
-            checked={countingLine.invert_direction}
-            onChange={(e) =>
-              onChangeLine({ ...countingLine, invert_direction: e.target.checked })
-            }
-            className="w-4 h-4"
-          />
-          <span>Swap IN / OUT direction</span>
-        </label>
       </div>
 
       {/* Interactive preview stage */}
@@ -235,7 +240,7 @@ export function GeometryEditor({
         {previewUrl && !previewFailed ? (
           <img
             src={previewUrl}
-            alt="Clean video frame preview for placing the virtual counting line and monitoring ROI polygon"
+            alt="Clean video frame preview for placing the scan box and monitoring ROI polygon"
             width={1280}
             height={720}
             onError={() => setPreviewFailed(true)}
@@ -251,7 +256,7 @@ export function GeometryEditor({
           onPointerUp={handlePointerUp}
           onPointerLeave={handlePointerUp}
           role="img"
-          aria-label="Interactive editor for virtual counting line and monitoring ROI polygon"
+          aria-label="Interactive editor for the vehicle scan box and monitoring ROI polygon"
         >
           {!previewUrl || previewFailed ? (
             <g stroke="#2C3640" strokeWidth="1">
@@ -267,34 +272,31 @@ export function GeometryEditor({
             strokeWidth="2.75"
           />
 
-          <line
-            x1={p1x}
-            y1={p1y}
-            x2={p2x}
-            y2={p2y}
+          <rect
+            x={zx1}
+            y={zy1}
+            width={Math.max(0, zx2 - zx1)}
+            height={Math.max(0, zy2 - zy1)}
+            fill="rgba(240, 173, 60, 0.16)"
             stroke="#F0AD3C"
             strokeWidth="4"
+            style={{ cursor: "move" }}
+            onPointerDown={(e) => {
+              const pt = clientToNorm(e.clientX, e.clientY);
+              if (!pt) return;
+              e.currentTarget.setPointerCapture(e.pointerId);
+              setDragTarget({ kind: "zone-move", start: pt, origin: countingZone });
+            }}
           />
-
           <text
-            x={Math.max(36, Math.min(VB_W - 44, midX + nx * 30))}
-            y={Math.max(26, Math.min(VB_H - 14, midY + ny * 30))}
-            fill="#4ADE80"
+            x={zx1 + 10}
+            y={zy1 + 24}
+            fill="#F0AD3C"
             fontSize="17"
             fontWeight="700"
-            textAnchor="middle"
+            pointerEvents="none"
           >
-            IN
-          </text>
-          <text
-            x={Math.max(36, Math.min(VB_W - 44, midX - nx * 30))}
-            y={Math.max(26, Math.min(VB_H - 14, midY - ny * 30))}
-            fill="#38BDF8"
-            fontSize="17"
-            fontWeight="700"
-            textAnchor="middle"
-          >
-            OUT
+            SCAN
           </text>
 
           {roi.polygon.map(([vx, vy], idx) => (
@@ -328,45 +330,24 @@ export function GeometryEditor({
             </g>
           ))}
 
-          {(["p1", "p2"] as const).map((end) => {
-            const cx = countingLine[end][0] * VB_W;
-            const cy = countingLine[end][1] * VB_H;
-            return (
-              <g
-                key={end}
-                style={{ cursor: "grab" }}
-                onPointerDown={(e) => {
-                  e.currentTarget.setPointerCapture(e.pointerId);
-                  setDragTarget({ kind: "line", end });
-                }}
-              >
-                <circle cx={cx} cy={cy} r={20} fill="transparent" />
-                <circle
-                  cx={cx}
-                  cy={cy}
-                  r={10}
-                  fill="#F0AD3C"
-                  stroke="#11161B"
-                  strokeWidth="2.75"
-                />
-                <text
-                  x={cx}
-                  y={cy - 15}
-                  fill="#F0AD3C"
-                  fontSize="14"
-                  fontWeight="700"
-                  textAnchor="middle"
-                >
-                  {end.toUpperCase()}
-                </text>
-              </g>
-            );
-          })}
+          {corners.map(({ id, cx, cy }) => (
+            <g
+              key={id}
+              style={{ cursor: "grab" }}
+              onPointerDown={(e) => {
+                e.currentTarget.setPointerCapture(e.pointerId);
+                setDragTarget({ kind: "zone-corner", corner: id });
+              }}
+            >
+              <circle cx={cx} cy={cy} r={20} fill="transparent" />
+              <circle cx={cx} cy={cy} r={10} fill="#F0AD3C" stroke="#11161B" strokeWidth="2.75" />
+            </g>
+          ))}
         </svg>
       </div>
 
       <p className="text-sm m-0" style={{ color: "var(--text-secondary)" }}>
-        Drag the <strong style={{ color: "var(--accent-text)" }}>amber circles (P1, P2)</strong> to place the counting line across the road, and drag the <strong style={{ color: "var(--state-smooth-text)" }}>green corners (R1..R{roi.polygon.length})</strong> to outline the monitored road zone.
+        Drag the <strong style={{ color: "var(--accent-text)" }}>amber box</strong> to move it, or its <strong style={{ color: "var(--accent-text)" }}>corner circles</strong> to resize it. Each vehicle is counted once when it enters the box. Then drag the <strong style={{ color: "var(--state-smooth-text)" }}>green corners (R1..R{roi.polygon.length})</strong> to outline the monitored road zone.
       </p>
 
       {/* Collapsible accessible numeric inputs (WCAG 2.5.7 keyboard alternative without visual clutter) */}
@@ -383,69 +364,74 @@ export function GeometryEditor({
             className="p-3.5 rounded-[4px] m-0"
             style={{ border: "1px solid var(--border-subtle)", backgroundColor: "var(--bg-panel)" }}
           >
-            <legend className="text-sm font-semibold px-1">Counting Line (0.00 to 1.00)</legend>
+            <legend className="text-sm font-semibold px-1">Scan Box (0.00 to 1.00)</legend>
             <div className="grid grid-cols-2 gap-3 mt-2">
               <div>
-                <label htmlFor="line-p1-x" className="block text-sm mb-1">
-                  P1 Horizontal (X)
+                <label htmlFor="zone-x1" className="block text-sm mb-1">
+                  Left edge (X1)
                 </label>
                 <input
-                  id="line-p1-x"
+                  id="zone-x1"
                   type="number"
-                  step="0.01"
+                  step="0.001"
                   min="0"
                   max="1"
                   className="control-input font-mono-num"
-                  value={countingLine.p1[0]}
-                  onChange={(e) => handleLineNumberChange("p1", 0, e.target.value)}
+                  value={countingZone.x1}
+                  onChange={(e) => handleZoneNumberChange("x1", e.target.value)}
                 />
               </div>
               <div>
-                <label htmlFor="line-p1-y" className="block text-sm mb-1">
-                  P1 Vertical (Y)
+                <label htmlFor="zone-y1" className="block text-sm mb-1">
+                  Top edge (Y1)
                 </label>
                 <input
-                  id="line-p1-y"
+                  id="zone-y1"
                   type="number"
-                  step="0.01"
+                  step="0.001"
                   min="0"
                   max="1"
                   className="control-input font-mono-num"
-                  value={countingLine.p1[1]}
-                  onChange={(e) => handleLineNumberChange("p1", 1, e.target.value)}
+                  value={countingZone.y1}
+                  onChange={(e) => handleZoneNumberChange("y1", e.target.value)}
                 />
               </div>
               <div>
-                <label htmlFor="line-p2-x" className="block text-sm mb-1">
-                  P2 Horizontal (X)
+                <label htmlFor="zone-x2" className="block text-sm mb-1">
+                  Right edge (X2)
                 </label>
                 <input
-                  id="line-p2-x"
+                  id="zone-x2"
                   type="number"
-                  step="0.01"
+                  step="0.001"
                   min="0"
                   max="1"
                   className="control-input font-mono-num"
-                  value={countingLine.p2[0]}
-                  onChange={(e) => handleLineNumberChange("p2", 0, e.target.value)}
+                  value={countingZone.x2}
+                  onChange={(e) => handleZoneNumberChange("x2", e.target.value)}
                 />
               </div>
               <div>
-                <label htmlFor="line-p2-y" className="block text-sm mb-1">
-                  P2 Vertical (Y)
+                <label htmlFor="zone-y2" className="block text-sm mb-1">
+                  Bottom edge (Y2)
                 </label>
                 <input
-                  id="line-p2-y"
+                  id="zone-y2"
                   type="number"
-                  step="0.01"
+                  step="0.001"
                   min="0"
                   max="1"
                   className="control-input font-mono-num"
-                  value={countingLine.p2[1]}
-                  onChange={(e) => handleLineNumberChange("p2", 1, e.target.value)}
+                  value={countingZone.y2}
+                  onChange={(e) => handleZoneNumberChange("y2", e.target.value)}
                 />
               </div>
             </div>
+            {!zoneIsValid ? (
+              <p className="text-sm m-0 mt-2" style={{ color: "var(--state-congested-text)" }} role="alert">
+                The right edge must be larger than the left edge, and the bottom edge larger than the top edge, by at least 0.03.
+              </p>
+            ) : null}
           </fieldset>
 
           <fieldset
@@ -460,7 +446,7 @@ export function GeometryEditor({
                   <input
                     aria-label={`ROI corner ${idx + 1} X coordinate`}
                     type="number"
-                    step="0.01"
+                    step="0.001"
                     min="0"
                     max="1"
                     className="control-input font-mono-num"
@@ -470,7 +456,7 @@ export function GeometryEditor({
                   <input
                     aria-label={`ROI corner ${idx + 1} Y coordinate`}
                     type="number"
-                    step="0.01"
+                    step="0.001"
                     min="0"
                     max="1"
                     className="control-input font-mono-num"

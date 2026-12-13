@@ -80,6 +80,11 @@ export function SettingsPage({
   const selectedSource = sources.find((s) => s.id === selectedSourceId) ?? null;
   const thresholdGapInvalid =
     draft !== null && draft.analysis.medium_threshold >= draft.analysis.high_threshold;
+  const zoneInvalid =
+    draft !== null &&
+    (draft.counting_zone.x2 - draft.counting_zone.x1 < 0.03 - 1e-9 ||
+      draft.counting_zone.y2 - draft.counting_zone.y1 < 0.03 - 1e-9);
+  const hasValidationError = thresholdGapInvalid || zoneInvalid;
 
   const handleSaveConfig = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
@@ -88,6 +93,13 @@ export function SettingsPage({
       setFeedback({
         kind: "error",
         text: "Moderate threshold must be lower than Congested threshold.",
+      });
+      return;
+    }
+    if (zoneInvalid) {
+      setFeedback({
+        kind: "error",
+        text: "Scan box width and height must each be at least 0.03 (X2 > X1 and Y2 > Y1).",
       });
       return;
     }
@@ -256,7 +268,7 @@ export function SettingsPage({
       <div>
         <h1 className="text-2xl font-bold m-0">Monitoring Settings</h1>
         <p className="text-sm sm:text-base m-0 mt-1" style={{ color: "var(--text-secondary)" }}>
-          Select a video source to preview the road, adjust the counting line and ROI zone visually, and tune detection sensitivity.
+          Select a video source to preview the road, place the scan box and ROI zone visually, and tune detection sensitivity.
         </p>
       </div>
 
@@ -278,7 +290,7 @@ export function SettingsPage({
         <div>
           <h2 className="text-lg font-semibold m-0">1. Video Source &amp; Upload</h2>
           <p className="text-sm m-0 mt-1" style={{ color: "var(--text-secondary)" }}>
-            Picking a video here also updates the road preview canvas below so you can align the counting line before starting.
+            Picking a video here also updates the road preview canvas below so you can place the scan box before starting.
           </p>
         </div>
 
@@ -315,7 +327,7 @@ export function SettingsPage({
               <button
                 type="button"
                 onClick={handleStartSelected}
-                disabled={startingSource || !selectedSourceId || thresholdGapInvalid}
+                disabled={startingSource || !selectedSourceId || hasValidationError}
                 className="btn-primary"
               >
                 <PlayIcon />
@@ -366,21 +378,21 @@ export function SettingsPage({
       ) : null}
 
       {/* Step 2 & 3: Main configuration form */}
-      <form onSubmit={handleSaveConfig} className="flex flex-col gap-6">
+      <form onSubmit={handleSaveConfig} noValidate className="flex flex-col gap-6">
         <section className="panel-surface p-5 flex flex-col gap-4">
           <div>
-            <h2 className="text-lg font-semibold m-0">2. Counting Line &amp; Monitored Road Zone (ROI)</h2>
+            <h2 className="text-lg font-semibold m-0">2. Scan Box &amp; Monitored Road Zone (ROI)</h2>
             <p className="text-sm m-0 mt-1" style={{ color: "var(--text-secondary)" }}>
-              Vehicles are counted when they cross the amber line, and traffic density is measured strictly inside the green polygon zone.
+              Each vehicle is counted once when it enters the amber scan box, and traffic density is measured strictly inside the green polygon zone.
             </p>
           </div>
 
           <GeometryEditor
-            countingLine={draft.counting_line}
+            countingZone={draft.counting_zone}
             roi={draft.roi}
             previewSource={selectedSource}
             frameSeq={liveState?.frame_seq ?? 0}
-            onChangeLine={(counting_line) => setDraft({ ...draft, counting_line })}
+            onChangeZone={(counting_zone) => setDraft({ ...draft, counting_zone })}
             onChangeRoi={(roi) => setDraft({ ...draft, roi })}
           />
         </section>
@@ -737,10 +749,26 @@ export function SettingsPage({
             borderColor: isDirty ? "var(--accent-bg)" : "var(--border-subtle)",
           }}
         >
-          <span className="text-sm font-medium" style={{ color: isDirty ? "var(--accent-text)" : "var(--text-secondary)" }}>
-            {isDirty
-              ? "You have unsaved setting changes."
-              : "All settings are up to date with the running pipeline."}
+          <span
+            className="text-sm font-medium"
+            style={{
+              color:
+                feedback?.kind === "error"
+                  ? "var(--state-congested-text)"
+                  : isDirty
+                    ? "var(--accent-text)"
+                    : feedback?.kind === "success"
+                      ? "var(--state-smooth-text)"
+                      : "var(--text-secondary)",
+            }}
+          >
+            {feedback?.kind === "error"
+              ? feedback.text
+              : isDirty
+                ? "You have unsaved setting changes."
+                : feedback?.kind === "success"
+                  ? feedback.text
+                  : "All settings are up to date with the running pipeline."}
           </span>
 
           <div className="flex flex-wrap items-center gap-2.5">
@@ -765,7 +793,7 @@ export function SettingsPage({
             </button>
             <button
               type="submit"
-              disabled={saving || thresholdGapInvalid}
+              disabled={saving || hasValidationError}
               className="btn-primary"
             >
               <span>{saving ? "Saving..." : "Save & Apply Settings"}</span>

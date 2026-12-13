@@ -11,7 +11,7 @@ from typing import Any
 from sqlalchemy import desc, select
 from sqlalchemy.orm import Session, sessionmaker
 
-from ..cv.types import FrameAnalysisResult, LineCrossingEvent
+from ..cv.types import FrameAnalysisResult, ZoneEntryEvent
 from .models import CctvSource, CrossingEvent, MonitoringSession, TrafficSnapshot
 
 ALL_CONDITIONS: tuple[str, ...] = (
@@ -49,8 +49,6 @@ class _SessionAccumulator:
     last_flush_monotonic: float = field(default_factory=time.monotonic)
     last_flushed_frame_index: int | None = None
     last_flushed_total: int = 0
-    last_flushed_incoming: int = 0
-    last_flushed_outgoing: int = 0
 
     frame_count: int = 0
     sum_detected: int = 0
@@ -61,7 +59,7 @@ class _SessionAccumulator:
     sum_rolling_density: float = 0.0
     sum_inference_fps: float = 0.0
     latest_result: FrameAnalysisResult | None = None
-    pending_crossings: list[LineCrossingEvent] = field(default_factory=list)
+    pending_entries: list[ZoneEntryEvent] = field(default_factory=list)
     persisted_crossing_keys: set[tuple[str, int, str]] = field(default_factory=set)
 
     def clear_window(self) -> None:
@@ -73,7 +71,7 @@ class _SessionAccumulator:
         self.sum_smoothed_density = 0.0
         self.sum_rolling_density = 0.0
         self.sum_inference_fps = 0.0
-        self.pending_crossings.clear()
+        self.pending_entries.clear()
 
 
 class StatisticsManager:
@@ -138,8 +136,8 @@ class StatisticsManager:
             acc.sum_rolling_density += result.traffic.rolling_density_score
             acc.sum_inference_fps += result.inference_fps
             acc.latest_result = result
-            if result.new_crossings:
-                acc.pending_crossings.extend(result.new_crossings)
+            if result.new_entries:
+                acc.pending_entries.extend(result.new_entries)
 
             elapsed = time.monotonic() - acc.last_flush_monotonic
             if elapsed >= self._flush_interval_sec:
@@ -166,8 +164,6 @@ class StatisticsManager:
         now = utc_now_naive()
 
         interval_total = max(0, latest.counts.total_counted - acc.last_flushed_total)
-        interval_in = max(0, latest.counts.incoming_count - acc.last_flushed_incoming)
-        interval_out = max(0, latest.counts.outgoing_count - acc.last_flushed_outgoing)
 
         avg_detected = int(round(acc.sum_detected / n))
         avg_roi_vehicles = int(round(acc.sum_vehicles_in_roi / n))
@@ -191,28 +187,16 @@ class StatisticsManager:
             traffic_condition=latest.traffic.traffic_condition,
             inference_fps=avg_fps,
             total_counted=latest.counts.total_counted,
-            incoming_count=latest.counts.incoming_count,
-            outgoing_count=latest.counts.outgoing_count,
             car_count=latest.counts.by_category["car"],
             motorcycle_count=latest.counts.by_category["motorcycle"],
             bus_count=latest.counts.by_category["bus"],
             truck_count=latest.counts.by_category["truck"],
-            incoming_car_count=latest.counts.incoming_by_category["car"],
-            incoming_motorcycle_count=latest.counts.incoming_by_category["motorcycle"],
-            incoming_bus_count=latest.counts.incoming_by_category["bus"],
-            incoming_truck_count=latest.counts.incoming_by_category["truck"],
-            outgoing_car_count=latest.counts.outgoing_by_category["car"],
-            outgoing_motorcycle_count=latest.counts.outgoing_by_category["motorcycle"],
-            outgoing_bus_count=latest.counts.outgoing_by_category["bus"],
-            outgoing_truck_count=latest.counts.outgoing_by_category["truck"],
             interval_total_counted=interval_total,
-            interval_incoming_count=interval_in,
-            interval_outgoing_count=interval_out,
         )
 
         new_crossing_rows: list[CrossingEvent] = []
-        for evt in acc.pending_crossings:
-            key = (evt.line_id, evt.track_id, evt.direction)
+        for evt in acc.pending_entries:
+            key = (evt.zone_id, evt.track_id, "enter")
             if key in acc.persisted_crossing_keys:
                 continue
             acc.persisted_crossing_keys.add(key)
@@ -220,10 +204,10 @@ class StatisticsManager:
                 CrossingEvent(
                     session_id=acc.session_id,
                     recorded_at=now,
-                    line_id=evt.line_id,
+                    line_id=evt.zone_id,
                     track_id=evt.track_id,
                     category=evt.category,
-                    direction=evt.direction,
+                    direction="enter",
                     frame_index=evt.frame_index,
                     video_timestamp_sec=round(evt.timestamp_sec, 4),
                 )
@@ -238,8 +222,6 @@ class StatisticsManager:
             if session_row is not None:
                 session_row.model_name = latest.model_name
                 session_row.total_counted = latest.counts.total_counted
-                session_row.incoming_count = latest.counts.incoming_count
-                session_row.outgoing_count = latest.counts.outgoing_count
                 session_row.car_count = latest.counts.by_category["car"]
                 session_row.motorcycle_count = latest.counts.by_category["motorcycle"]
                 session_row.bus_count = latest.counts.by_category["bus"]
@@ -252,8 +234,6 @@ class StatisticsManager:
 
         acc.last_flushed_frame_index = latest.frame_index
         acc.last_flushed_total = latest.counts.total_counted
-        acc.last_flushed_incoming = latest.counts.incoming_count
-        acc.last_flushed_outgoing = latest.counts.outgoing_count
         acc.last_flush_monotonic = time.monotonic()
         acc.clear_window()
         return True
@@ -290,8 +270,6 @@ class StatisticsManager:
                 session_row.dominant_condition = cond_counts.most_common(1)[0][0]
                 last_snap = snaps[-1]
                 session_row.total_counted = last_snap.total_counted
-                session_row.incoming_count = last_snap.incoming_count
-                session_row.outgoing_count = last_snap.outgoing_count
                 session_row.car_count = last_snap.car_count
                 session_row.motorcycle_count = last_snap.motorcycle_count
                 session_row.bus_count = last_snap.bus_count
@@ -379,8 +357,6 @@ class StatisticsManager:
             latest_by_session[snap.session_id] = snap
 
         total_counted = sum(s.total_counted for s in latest_by_session.values())
-        incoming_count = sum(s.incoming_count for s in latest_by_session.values())
-        outgoing_count = sum(s.outgoing_count for s in latest_by_session.values())
         by_category = {
             "car": sum(s.car_count for s in latest_by_session.values()),
             "motorcycle": sum(s.motorcycle_count for s in latest_by_session.values()),
@@ -426,11 +402,7 @@ class StatisticsManager:
                 "traffic_condition": s.traffic_condition,
                 "inference_fps": s.inference_fps,
                 "total_counted": s.total_counted,
-                "incoming_count": s.incoming_count,
-                "outgoing_count": s.outgoing_count,
                 "interval_total_counted": s.interval_total_counted,
-                "interval_incoming_count": s.interval_incoming_count,
-                "interval_outgoing_count": s.interval_outgoing_count,
                 "car_count": s.car_count,
                 "motorcycle_count": s.motorcycle_count,
                 "bus_count": s.bus_count,
@@ -443,8 +415,6 @@ class StatisticsManager:
             "total_sessions": len(latest_by_session),
             "total_snapshots": total_snapshots,
             "total_counted": total_counted,
-            "incoming_count": incoming_count,
-            "outgoing_count": outgoing_count,
             "by_category": by_category,
             "avg_density_score": avg_density,
             "peak_density_score": peak_density,
@@ -487,11 +457,7 @@ class StatisticsManager:
             "traffic_condition",
             "inference_fps",
             "total_counted",
-            "incoming_count",
-            "outgoing_count",
             "interval_total_counted",
-            "interval_incoming_count",
-            "interval_outgoing_count",
             "car_count",
             "motorcycle_count",
             "bus_count",
@@ -522,11 +488,7 @@ class StatisticsManager:
                         "traffic_condition": snap.traffic_condition,
                         "inference_fps": snap.inference_fps,
                         "total_counted": snap.total_counted,
-                        "incoming_count": snap.incoming_count,
-                        "outgoing_count": snap.outgoing_count,
                         "interval_total_counted": snap.interval_total_counted,
-                        "interval_incoming_count": snap.interval_incoming_count,
-                        "interval_outgoing_count": snap.interval_outgoing_count,
                         "car_count": snap.car_count,
                         "motorcycle_count": snap.motorcycle_count,
                         "bus_count": snap.bus_count,

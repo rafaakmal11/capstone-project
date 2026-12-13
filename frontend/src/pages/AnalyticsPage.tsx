@@ -325,9 +325,6 @@ export function AnalyticsPage({
               <p className="text-3xl font-bold font-mono-num m-0 mt-1.5">
                 {summary.total_counted}
               </p>
-              <p className="text-sm m-0 mt-1 font-mono-num" style={{ color: "var(--text-secondary)" }}>
-                Incoming {summary.incoming_count} | Outgoing {summary.outgoing_count}
-              </p>
             </div>
 
             <div className="panel-surface p-5">
@@ -381,10 +378,10 @@ export function AnalyticsPage({
           <div className="grid grid-cols-1 xl:grid-cols-2 gap-5">
             <section className="panel-surface p-5">
               <h2 className="text-base font-semibold m-0">
-                How many vehicles crossed the line over time?
+                How many vehicles entered the scan box over time?
               </h2>
               <p className="text-sm m-0 mt-1 mb-4" style={{ color: "var(--text-secondary)" }}>
-                Incoming vs outgoing vehicle crossings in each 5-second recording interval
+                New vehicles counted in each 5-second recording interval
               </p>
               <div className="w-full h-[280px]">
                 <ResponsiveContainer width="100%" height="100%">
@@ -401,8 +398,7 @@ export function AnalyticsPage({
                       }}
                     />
                     <Legend wrapperStyle={{ fontSize: "13px" }} />
-                    <Bar dataKey="interval_incoming_count" name="Incoming (IN)" stackId="dir" fill="var(--chart-in)" />
-                    <Bar dataKey="interval_outgoing_count" name="Outgoing (OUT)" stackId="dir" fill="var(--chart-out)" />
+                    <Bar dataKey="interval_total_counted" name="Vehicles counted" fill="var(--chart-in)" />
                   </BarChart>
                 </ResponsiveContainer>
               </div>
@@ -508,7 +504,7 @@ export function AnalyticsPage({
                 Which vehicle types were counted the most?
               </h2>
               <p className="text-sm m-0 mt-1 mb-4" style={{ color: "var(--text-secondary)" }}>
-                Total counted crossings grouped by vehicle category
+                Vehicles counted in the scan box, grouped by vehicle category
               </p>
               <div className="w-full h-[230px]">
                 <ResponsiveContainer width="100%" height="100%">
@@ -551,7 +547,7 @@ export function AnalyticsPage({
                 >
                   <th className="py-2.5 pr-3 font-semibold">Session</th>
                   <th className="py-2.5 pr-3 font-semibold">Video &amp; Model</th>
-                  <th className="py-2.5 pr-3 font-semibold text-right">Counted (IN / OUT)</th>
+                  <th className="py-2.5 pr-3 font-semibold text-right">Counted</th>
                   <th className="py-2.5 pr-3 font-semibold text-right">Avg / Peak Density</th>
                   <th className="py-2.5 pr-3 font-semibold">Dominant Condition</th>
                   <th className="py-2.5 pr-3 font-semibold">Started</th>
@@ -586,9 +582,6 @@ export function AnalyticsPage({
                       </td>
                       <td className="py-3 pr-3 text-right font-mono-num">
                         <span className="font-bold text-base">{s.total_counted}</span>
-                        <span className="text-xs ml-1.5" style={{ color: "var(--text-secondary)" }}>
-                          ({s.incoming_count} / {s.outgoing_count})
-                        </span>
                       </td>
                       <td className="py-3 pr-3 text-right font-mono-num">
                         {s.avg_density_score.toFixed(1)} / {s.peak_density_score.toFixed(1)}

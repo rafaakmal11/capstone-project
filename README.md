@@ -1,6 +1,6 @@
 # Real-Time Traffic Monitoring System Using Computer Vision
 
-A local, software-only web application for real-time traffic video analysis. It detects and tracks vehicles across four categories (`Car`, `Motorcycle`, `Bus`, `Truck`), counts directional crossings over a configurable virtual line, estimates traffic density inside a polygon Region of Interest (ROI), classifies traffic conditions into three smoothed tiers, and stores timestamped analytics in SQLite for historical charting and CSV export.
+A local, software-only web application for real-time traffic video analysis. It detects and tracks vehicles across four categories (`Car`, `Motorcycle`, `Bus`, `Truck`), counts vehicles when they enter a configurable scan box, estimates traffic density inside a polygon Region of Interest (ROI), classifies traffic conditions into three smoothed tiers, and stores timestamped analytics in SQLite for historical charting and CSV export.
 
 Designed to run locally on a standard laptop or desktop without embedded hardware, message brokers, or paid cloud services.
 
@@ -10,7 +10,7 @@ Designed to run locally on a standard laptop or desktop without embedded hardwar
 
 - **Multi-class vehicle detection (YOLOv8 COCO)**: Filters strictly to COCO classes `{2: car, 3: motorcycle, 5: bus, 7: truck}` so pedestrians, bicycles, and unrelated objects are never counted as vehicles. Supports `yolov8n` (default speed preset) and `yolov8s` (high-recall preset) with configurable confidence threshold, input resolution (`320 / 480 / 640 / 960`), and frame stride.
 - **Persistent multi-object tracking (ByteTrack)**: Maintains persistent tracking IDs across frames, uses two-stage low-confidence association (`0.12` floor) to survive brief partial occlusions, records bounded trajectory histories, estimates normalized vehicle speed, and applies confidence-weighted majority class voting per track ID to reduce label flicker.
-- **Directional virtual-line counting**: Uses 2D parametric segment intersection and signed cross-product direction (`incoming` vs `outgoing`, invertible per camera angle) with `(track_id, line_id, direction)` deduplication so bounding-box jitter never double-counts a vehicle.
+- **Scan-box vehicle counting**: Counts each tracked vehicle once when its bottom-center anchor enters a configurable rectangular scan box, with `(track_id, zone_id)` deduplication so staying inside or jittering across the border never double-counts a vehicle.
 - **Polygon ROI occupancy and traffic density estimation**: Evaluates `cv2.pointPolygonTest` membership, rasterizes in-ROI vehicle boxes onto a cached `320x180` binary mask union (avoiding overlap double-counting), blends spatial occupancy and vehicle count with an optional low-speed congestion boost, and smooths output via EMA and a rolling time window.
 - **Three-tier traffic condition classification**: Classifies smoothed density into `Low / Smooth`, `Medium / Moderate`, and `High / Congested` using configurable thresholds and downward hysteresis to prevent rapid boundary oscillation.
 - **Live web dashboard and historical analytics**: React + TypeScript + Tailwind CSS + Recharts frontend consuming a single shared FastAPI CV worker via MJPEG (`/api/stream/video`), WebSocket (`/ws/live`), and REST (`/api/*`), complete with an interactive normalized SVG ROI/line editor, Dark/Light theme toggle, session/date filters, and CSV export.
@@ -65,7 +65,7 @@ capstone-project/
 │   │   │   ├── video_input.py       # VideoInputManager (file/webcam, loop, cleanup)
 │   │   │   ├── detector.py          # DetectionEngine (CUDA / AppleMPS / DirectML / CPU)
 │   │   │   ├── tracker.py           # TrackingEngine (ByteTrack, trajectories, class voting)
-│   │   │   ├── counter.py           # CountingEngine (virtual line crossing & deduplication)
+│   │   │   ├── counter.py           # CountingEngine (scan-box entry counting & deduplication)
 │   │   │   ├── analyzer.py          # TrafficAnalysisEngine (ROI occupancy, density, condition)
 │   │   │   ├── annotator.py         # FrameAnnotator (boxes, IDs, trails, ROI, line, HUD)
 │   │   │   └── pipeline_worker.py   # TrafficPipeline & background PipelineWorker
@@ -124,16 +124,12 @@ Rather than unnecessarily training a custom model, the system uses **pretrained 
 
 ## Core Formulas and Classification Thresholds
 
-### 1. Virtual-Line Directional Counting (`CountingEngine`)
+### 1. Scan-Box Vehicle Counting (`CountingEngine`)
 
-Counting line endpoints $P_1 = (x_1, y_1)$ and $P_2 = (x_2, y_2)$ are stored in normalized `[0.0, 1.0]` coordinates and scaled to frame dimensions. Each tracked vehicle $i$ uses its bottom-center anchor $C_i(t) = \left(\frac{x_{\min} + x_{\max}}{2}, y_{\max}\right)$:
+The scan box bounds $(x_1, y_1, x_2, y_2)$ are stored in normalized `[0.0, 1.0]` coordinates (minimum side `0.03`) and scaled to frame dimensions. Each tracked vehicle $i$ uses its bottom-center anchor $C_i(t) = \left(\frac{x_{\min} + x_{\max}}{2}, y_{\max}\right)$:
 
-1. Compute line vector $\vec{L} = P_2 - P_1$ and displacement $\vec{d} = C_i(t) - C_i(t-1)$ (rejecting abnormal cross-screen jumps exceeding `0.45` of the frame diagonal).
-2. Test parametric 2D segment intersection $P_1 + t\vec{L} = C_i(t-1) + u\vec{d}$ for $t \in [0, 1]$ and $u \in (0, 1)$. If $u \approx 1$ (anchor lands directly on the line), defer anchor update until the next frame resolves direction.
-3. Determine direction from the signed 2D cross product $s = L_x d_y - L_y d_x$:
-   - $s > 0 \rightarrow$ `incoming` (flipped when `invert_direction = true`)
-   - $s < 0 \rightarrow$ `outgoing`
-4. Record `(track_id, line_id, direction)` in a session deduplication set (and unique SQLite constraint) so each vehicle is counted at most once per line and direction.
+1. Check whether $C_i(t)$ lies inside or on the boundary of $[x_1 W, x_2 W] \times [y_1 H, y_2 H]$.
+2. Record `(track_id, zone_id)` in a session deduplication set (and unique SQLite constraint) so each tracked vehicle is counted at most once regardless of travel direction, stops inside the box, or border jitter.
 
 ### 2. ROI Occupancy and Traffic Density Score (`TrafficAnalysisEngine`)
 

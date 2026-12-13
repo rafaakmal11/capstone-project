@@ -4,7 +4,8 @@ from pydantic import BaseModel, Field, model_validator
 
 from .cv.pipeline_worker import WorkerStatus
 from .cv.types import (
-    CountingLineConfig,
+    CountingZoneConfig,
+    MIN_ZONE_SIDE,
     DensityAndClassificationConfig,
     DetectionConfig,
     FrameAnalysisResult,
@@ -28,21 +29,17 @@ class DetectionConfigSchema(BaseModel):
     prefer_mps: bool = True
 
 
-class CountingLineConfigSchema(BaseModel):
-    line_id: str = Field(default="main_line", min_length=1, max_length=64)
-    p1: tuple[float, float] = (0.08, 0.66)
-    p2: tuple[float, float] = (0.92, 0.66)
-    invert_direction: bool = False
+class CountingZoneConfigSchema(BaseModel):
+    zone_id: str = Field(default="scan_box", min_length=1, max_length=64)
+    x1: float = Field(default=0.15, ge=0.0, le=1.0)
+    y1: float = Field(default=0.58, ge=0.0, le=1.0)
+    x2: float = Field(default=0.85, ge=0.0, le=1.0)
+    y2: float = Field(default=0.74, ge=0.0, le=1.0)
 
     @model_validator(mode="after")
-    def _validate_endpoints(self) -> "CountingLineConfigSchema":
-        for pt in (self.p1, self.p2):
-            if not (0.0 <= pt[0] <= 1.0 and 0.0 <= pt[1] <= 1.0):
-                raise ValueError("Counting line coordinates must be normalized within [0.0, 1.0]")
-        dx = self.p2[0] - self.p1[0]
-        dy = self.p2[1] - self.p1[1]
-        if (dx * dx + dy * dy) < 1e-6:
-            raise ValueError("Counting line endpoints must not be identical")
+    def _validate_box(self) -> "CountingZoneConfigSchema":
+        if (self.x2 - self.x1) < MIN_ZONE_SIDE or (self.y2 - self.y1) < MIN_ZONE_SIDE:
+            raise ValueError(f"Scan box must be at least {MIN_ZONE_SIDE} wide and tall (x1 < x2, y1 < y2)")
         return self
 
 
@@ -93,7 +90,7 @@ class DensityAndClassificationConfigSchema(BaseModel):
 
 class PipelineConfigSchema(BaseModel):
     detection: DetectionConfigSchema = Field(default_factory=DetectionConfigSchema)
-    counting_line: CountingLineConfigSchema = Field(default_factory=CountingLineConfigSchema)
+    counting_zone: CountingZoneConfigSchema = Field(default_factory=CountingZoneConfigSchema)
     roi: ROIConfigSchema = Field(default_factory=ROIConfigSchema)
     analysis: DensityAndClassificationConfigSchema = Field(
         default_factory=DensityAndClassificationConfigSchema
@@ -110,11 +107,12 @@ class PipelineConfigSchema(BaseModel):
                 prefer_directml=self.detection.prefer_directml,
                 prefer_mps=self.detection.prefer_mps,
             ),
-            counting_line=CountingLineConfig(
-                line_id=self.counting_line.line_id,
-                p1=self.counting_line.p1,
-                p2=self.counting_line.p2,
-                invert_direction=self.counting_line.invert_direction,
+            counting_zone=CountingZoneConfig(
+                zone_id=self.counting_zone.zone_id,
+                x1=self.counting_zone.x1,
+                y1=self.counting_zone.y1,
+                x2=self.counting_zone.x2,
+                y2=self.counting_zone.y2,
             ),
             roi=ROIConfig(
                 polygon=list(self.roi.polygon),
@@ -148,11 +146,12 @@ class PipelineConfigSchema(BaseModel):
                 prefer_directml=cfg.detection.prefer_directml,
                 prefer_mps=cfg.detection.prefer_mps,
             ),
-            counting_line=CountingLineConfigSchema(
-                line_id=cfg.counting_line.line_id,
-                p1=cfg.counting_line.p1,
-                p2=cfg.counting_line.p2,
-                invert_direction=cfg.counting_line.invert_direction,
+            counting_zone=CountingZoneConfigSchema(
+                zone_id=cfg.counting_zone.zone_id,
+                x1=cfg.counting_zone.x1,
+                y1=cfg.counting_zone.y1,
+                x2=cfg.counting_zone.x2,
+                y2=cfg.counting_zone.y2,
             ),
             roi=ROIConfigSchema(
                 polygon=list(cfg.roi.polygon),
@@ -178,7 +177,7 @@ class PipelineConfigSchema(BaseModel):
 
 class PipelineConfigUpdateSchema(BaseModel):
     detection: DetectionConfigSchema | None = None
-    counting_line: CountingLineConfigSchema | None = None
+    counting_zone: CountingZoneConfigSchema | None = None
     roi: ROIConfigSchema | None = None
     analysis: DensityAndClassificationConfigSchema | None = None
     max_trajectory_length: int | None = Field(default=None, ge=2, le=120)
@@ -208,11 +207,7 @@ class VideoMetadataSchema(BaseModel):
 
 class CountingSnapshotSchema(BaseModel):
     total_counted: int
-    incoming_count: int
-    outgoing_count: int
     by_category: dict[VehicleCategory, int]
-    incoming_by_category: dict[VehicleCategory, int]
-    outgoing_by_category: dict[VehicleCategory, int]
 
 
 class TrafficDensitySnapshotSchema(BaseModel):
@@ -256,11 +251,7 @@ class LiveTelemetrySchema(BaseModel):
             current_by_category=dict(res.current_by_category),
             counts=CountingSnapshotSchema(
                 total_counted=res.counts.total_counted,
-                incoming_count=res.counts.incoming_count,
-                outgoing_count=res.counts.outgoing_count,
                 by_category=dict(res.counts.by_category),
-                incoming_by_category=dict(res.counts.incoming_by_category),
-                outgoing_by_category=dict(res.counts.outgoing_by_category),
             ),
             traffic=TrafficDensitySnapshotSchema(
                 vehicles_in_roi=res.traffic.vehicles_in_roi,
@@ -368,8 +359,6 @@ class SessionSummarySchema(BaseModel):
     started_at: str
     ended_at: str | None
     total_counted: int
-    incoming_count: int
-    outgoing_count: int
     car_count: int
     motorcycle_count: int
     bus_count: int
@@ -391,8 +380,6 @@ class SessionSummarySchema(BaseModel):
             started_at=format_utc_iso(row.started_at) or "",
             ended_at=format_utc_iso(row.ended_at),
             total_counted=row.total_counted,
-            incoming_count=row.incoming_count,
-            outgoing_count=row.outgoing_count,
             car_count=row.car_count,
             motorcycle_count=row.motorcycle_count,
             bus_count=row.bus_count,
@@ -418,11 +405,7 @@ class SnapshotRecordSchema(BaseModel):
     traffic_condition: str
     inference_fps: float
     total_counted: int
-    incoming_count: int
-    outgoing_count: int
     interval_total_counted: int
-    interval_incoming_count: int
-    interval_outgoing_count: int
     car_count: int
     motorcycle_count: int
     bus_count: int
@@ -445,11 +428,7 @@ class SnapshotRecordSchema(BaseModel):
             traffic_condition=row.traffic_condition,
             inference_fps=row.inference_fps,
             total_counted=row.total_counted,
-            incoming_count=row.incoming_count,
-            outgoing_count=row.outgoing_count,
             interval_total_counted=row.interval_total_counted,
-            interval_incoming_count=row.interval_incoming_count,
-            interval_outgoing_count=row.interval_outgoing_count,
             car_count=row.car_count,
             motorcycle_count=row.motorcycle_count,
             bus_count=row.bus_count,
@@ -467,8 +446,6 @@ class AnalyticsSummarySchema(BaseModel):
     total_sessions: int
     total_snapshots: int
     total_counted: int
-    incoming_count: int
-    outgoing_count: int
     by_category: dict[VehicleCategory, int]
     avg_density_score: float
     peak_density_score: float

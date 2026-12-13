@@ -138,7 +138,7 @@ export function VideoStage({
             <img
               key={`${isRunning && !previewPaused ? "mjpeg" : "still"}-${streamNonce}-${liveState?.session_id ?? 0}`}
               src={imgSrc}
-              alt="Live annotated traffic video showing vehicle bounding boxes, tracking IDs, virtual counting line, and ROI boundary"
+              alt="Live annotated traffic video showing vehicle bounding boxes, tracking IDs, scan box, and ROI boundary"
               width={meta?.width ?? 1280}
               height={meta?.height ?? 720}
               fetchPriority="high"
@@ -215,7 +215,7 @@ export function VideoStage({
             className="w-4 h-0.5 inline-block"
             style={{ backgroundColor: "#F0F0F0" }}
           />
-          <span>Counting Line (IN / OUT)</span>
+          <span>Scan Box (counts on entry)</span>
         </span>
       </div>
     </section>

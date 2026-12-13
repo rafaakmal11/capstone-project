@@ -206,7 +206,7 @@ export function LiveMonitorPage({
           onClick={onOpenSettings}
           className="btn-secondary self-start sm:self-auto"
         >
-          Edit ROI &amp; Counting Line
+          Edit ROI &amp; Scan Box
         </button>
       </div>
 

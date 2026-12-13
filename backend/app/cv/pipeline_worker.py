@@ -56,7 +56,7 @@ class TrafficPipeline:
             conf_threshold=self._config.detection.conf_threshold,
             max_trajectory_length=self._config.max_trajectory_length,
         )
-        self._counter = CountingEngine(config=self._config.counting_line)
+        self._counter = CountingEngine(config=self._config.counting_zone)
         self._analyzer = TrafficAnalysisEngine(
             roi_config=self._config.roi,
             analysis_config=self._config.analysis,
@@ -82,7 +82,7 @@ class TrafficPipeline:
             conf_threshold=new_config.detection.conf_threshold,
             max_trajectory_length=new_config.max_trajectory_length,
         )
-        self._counter.update_config(new_config.counting_line)
+        self._counter.update_config(new_config.counting_zone)
         self._analyzer.update_config(new_config.roi, new_config.analysis)
 
     def reset_session(self) -> None:
@@ -135,7 +135,7 @@ class TrafficPipeline:
         )
         self._last_vehicles = vehicles_with_roi
 
-        new_crossings, counting_snapshot = self._counter.update(
+        new_entries, counting_snapshot = self._counter.update(
             vehicles=vehicles_with_roi,
             frame_width=frame_width,
             frame_height=frame_height,
@@ -160,7 +160,7 @@ class TrafficPipeline:
             current_detected_count=len(vehicles_with_roi),
             current_by_category=current_by_category,
             vehicles=vehicles_with_roi,
-            new_crossings=new_crossings,
+            new_entries=new_entries,
             counts=counting_snapshot,
             traffic=traffic_snapshot,
         )
@@ -170,7 +170,7 @@ class TrafficPipeline:
                 frame=frame,
                 result=result,
                 roi_config=self._config.roi,
-                line_config=self._config.counting_line,
+                zone_config=self._config.counting_zone,
             )
             if annotate
             else None

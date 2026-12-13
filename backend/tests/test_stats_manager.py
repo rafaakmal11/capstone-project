@@ -6,7 +6,7 @@ import time
 from app.cv.types import (
     CountingSnapshot,
     FrameAnalysisResult,
-    LineCrossingEvent,
+    ZoneEntryEvent,
     TrafficCondition,
     TrafficDensitySnapshot,
     empty_category_counts,
@@ -19,21 +19,15 @@ def _make_result(
     frame_index: int,
     timestamp_sec: float,
     total_counted: int,
-    incoming: int,
-    outgoing: int,
     cars: int,
     trucks: int,
     rolling_density: float,
     condition: TrafficCondition,
-    crossings: list[LineCrossingEvent] | None = None,
+    entries: list[ZoneEntryEvent] | None = None,
 ) -> FrameAnalysisResult:
     by_cat = empty_category_counts()
     by_cat["car"] = cars
     by_cat["truck"] = trucks
-    inc_cat = empty_category_counts()
-    inc_cat["car"] = incoming
-    out_cat = empty_category_counts()
-    out_cat["truck"] = outgoing
     curr_cat = empty_category_counts()
     curr_cat["car"] = 2
 
@@ -50,14 +44,10 @@ def _make_result(
         current_detected_count=2,
         current_by_category=curr_cat,
         vehicles=[],
-        new_crossings=crossings or [],
+        new_entries=entries or [],
         counts=CountingSnapshot(
             total_counted=total_counted,
-            incoming_count=incoming,
-            outgoing_count=outgoing,
             by_category=by_cat,
-            incoming_by_category=inc_cat,
-            outgoing_by_category=out_cat,
         ),
         traffic=TrafficDensitySnapshot(
             vehicles_in_roi=2,
@@ -86,10 +76,10 @@ def test_periodic_flush_deduplication_and_crossings(tmp_path: Path) -> None:
             config_dict={"model": "yolov8n"},
         )
 
-        evt1 = LineCrossingEvent("main_line", 1, "car", "incoming", 2, 0.06, (500.0, 400.0))
-        flushed_1 = stats.record_frame(sess.id, _make_result(1, 0.03, 0, 0, 0, 0, 0, 12.0, "Low / Smooth"))
+        evt1 = ZoneEntryEvent("scan_box", 1, "car", 2, 0.06, (500.0, 400.0))
+        flushed_1 = stats.record_frame(sess.id, _make_result(1, 0.03, 0, 0, 0, 12.0, "Low / Smooth"))
         flushed_2 = stats.record_frame(
-            sess.id, _make_result(2, 0.06, 1, 1, 0, 1, 0, 18.0, "Low / Smooth", [evt1])
+            sess.id, _make_result(2, 0.06, 1, 1, 0, 18.0, "Low / Smooth", [evt1])
         )
         assert flushed_1 is False
         assert flushed_2 is False
@@ -100,15 +90,15 @@ def test_periodic_flush_deduplication_and_crossings(tmp_path: Path) -> None:
         assert stats.flush(sess.id) is False  # No duplicate flush when window empty.
 
         # Re-recording same frame_index must not produce a duplicate snapshot.
-        stats.record_frame(sess.id, _make_result(2, 0.06, 1, 1, 0, 1, 0, 18.0, "Low / Smooth", [evt1]))
+        stats.record_frame(sess.id, _make_result(2, 0.06, 1, 1, 0, 18.0, "Low / Smooth", [evt1]))
         assert stats.flush(sess.id) is False
         assert len(stats.query_snapshots(session_id=sess.id)) == 1
 
         # Wait past flush interval -> automatic periodic flush on next frame.
         time.sleep(0.17)
-        evt2 = LineCrossingEvent("main_line", 2, "truck", "outgoing", 5, 0.25, (600.0, 400.0))
+        evt2 = ZoneEntryEvent("scan_box", 2, "truck", 5, 0.25, (600.0, 400.0))
         auto_flushed = stats.record_frame(
-            sess.id, _make_result(5, 0.25, 2, 1, 1, 1, 1, 42.0, "Medium / Moderate", [evt2])
+            sess.id, _make_result(5, 0.25, 2, 1, 1, 42.0, "Medium / Moderate", [evt2])
         )
         assert auto_flushed is True
 
@@ -137,15 +127,15 @@ def test_multi_session_summary_no_double_counting_and_csv_export(tmp_path: Path)
 
     try:
         s1 = stats.create_session("Session 1", "sample", "a.mp4", "/a.mp4", "yolov8n", {})
-        stats.record_frame(s1.id, _make_result(1, 0.1, 2, 2, 0, 2, 0, 20.0, "Low / Smooth"))
+        stats.record_frame(s1.id, _make_result(1, 0.1, 2, 2, 0, 20.0, "Low / Smooth"))
         stats.flush(s1.id)
-        stats.record_frame(s1.id, _make_result(2, 0.2, 5, 3, 2, 3, 2, 45.0, "Medium / Moderate"))
+        stats.record_frame(s1.id, _make_result(2, 0.2, 5, 3, 2, 45.0, "Medium / Moderate"))
         stats.close_session(s1.id, status="completed")
 
         s2 = stats.create_session("Session 2", "upload", "b.mp4", "/b.mp4", "yolov8s", {})
-        stats.record_frame(s2.id, _make_result(1, 0.1, 1, 1, 0, 1, 0, 30.0, "Low / Smooth"))
+        stats.record_frame(s2.id, _make_result(1, 0.1, 1, 1, 0, 30.0, "Low / Smooth"))
         stats.flush(s2.id)
-        stats.record_frame(s2.id, _make_result(2, 0.2, 3, 2, 1, 2, 1, 70.0, "High / Congested"))
+        stats.record_frame(s2.id, _make_result(2, 0.2, 3, 2, 1, 70.0, "High / Congested"))
         stats.close_session(s2.id, status="completed")
 
         # Across both sessions: s1 final total=5 + s2 final total=3 => 8 (never sum of all snapshots).
@@ -153,8 +143,6 @@ def test_multi_session_summary_no_double_counting_and_csv_export(tmp_path: Path)
         assert all_summary["total_sessions"] == 2
         assert all_summary["total_snapshots"] == 4
         assert all_summary["total_counted"] == 8
-        assert all_summary["incoming_count"] == 5
-        assert all_summary["outgoing_count"] == 3
         assert all_summary["by_category"] == {"car": 5, "motorcycle": 0, "bus": 0, "truck": 3}
         assert all_summary["peak_density_score"] == 70.0
 

@@ -308,7 +308,7 @@ class TrafficSessionManager:
             current = PipelineConfigSchema.from_dataclass(self._config)
             merged = PipelineConfigSchema(
                 detection=patch.detection or current.detection,
-                counting_line=patch.counting_line or current.counting_line,
+                counting_zone=patch.counting_zone or current.counting_zone,
                 roi=patch.roi or current.roi,
                 analysis=patch.analysis or current.analysis,
                 max_trajectory_length=(

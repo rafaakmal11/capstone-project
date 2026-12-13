@@ -1,10 +1,8 @@
-import math
-
 import cv2
 import numpy as np
 
 from .types import (
-    CountingLineConfig,
+    CountingZoneConfig,
     FrameAnalysisResult,
     ROIConfig,
     TrafficCondition,
@@ -26,22 +24,22 @@ CONDITION_COLORS_BGR: dict[TrafficCondition, tuple[int, int, int]] = {
 
 
 class FrameAnnotator:
-    """Renders ROI polygon, counting line, tracked vehicles, trajectories, and HUD onto video frames."""
+    """Renders ROI polygon, scan box, tracked vehicles, trajectories, and HUD onto video frames."""
 
     def __init__(self, draw_hud: bool = True, min_render_width: int = 0) -> None:
         self._draw_hud = draw_hud
         self._min_render_width = max(0, int(min_render_width))
-        self._last_crossing_ts: float = -10.0
+        self._last_entry_ts: float = -10.0
 
     def reset(self) -> None:
-        self._last_crossing_ts = -10.0
+        self._last_entry_ts = -10.0
 
     def annotate(
         self,
         frame: np.ndarray,
         result: FrameAnalysisResult,
         roi_config: ROIConfig,
-        line_config: CountingLineConfig,
+        zone_config: CountingZoneConfig,
     ) -> np.ndarray:
         orig_h, orig_w = frame.shape[:2]
         if self._min_render_width > orig_w and orig_w > 0:
@@ -54,8 +52,8 @@ class FrameAnnotator:
             canvas = frame.copy()
         h, w = canvas.shape[:2]
 
-        if result.new_crossings:
-            self._last_crossing_ts = result.timestamp_sec
+        if result.new_entries:
+            self._last_entry_ts = result.timestamp_sec
 
         cond_color = CONDITION_COLORS_BGR[result.traffic.traffic_condition]
 
@@ -75,36 +73,27 @@ class FrameAnnotator:
             cv2.addWeighted(overlay, 0.14, sub, 0.86, 0.0, dst=sub)
         cv2.polylines(canvas, [roi_pts], isClosed=True, color=cond_color, thickness=2, lineType=cv2.LINE_AA)
 
-        # 2. Virtual counting line with endpoint markers, flash highlight, and IN/OUT side labels.
-        p1 = (int(round(line_config.p1[0] * w)), int(round(line_config.p1[1] * h)))
-        p2 = (int(round(line_config.p2[0] * w)), int(round(line_config.p2[1] * h)))
-        flashing = (result.timestamp_sec - self._last_crossing_ts) <= 0.35
-        line_color = (80, 255, 255) if flashing else (240, 240, 240)
-        line_thickness = 4 if flashing else 2
-        cv2.line(canvas, p1, p2, line_color, line_thickness, lineType=cv2.LINE_AA)
-        cv2.circle(canvas, p1, 5, line_color, -1, lineType=cv2.LINE_AA)
-        cv2.circle(canvas, p2, 5, line_color, -1, lineType=cv2.LINE_AA)
-
-        lx = float(p2[0] - p1[0])
-        ly = float(p2[1] - p1[1])
-        length = math.hypot(lx, ly)
-        if length >= 1.0:
-            # Right-hand normal (-ly, lx) points toward the positive cross-product ("incoming") side.
-            nx, ny = -ly / length, lx / length
-            if line_config.invert_direction:
-                nx, ny = -nx, -ny
-            mid_x = (p1[0] + p2[0]) * 0.5
-            mid_y = (p1[1] + p2[1]) * 0.5
-            in_pt = (
-                int(max(12, min(w - 40, mid_x + nx * 18))),
-                int(max(18, min(h - 10, mid_y + ny * 18))),
-            )
-            out_pt = (
-                int(max(12, min(w - 48, mid_x - nx * 18))),
-                int(max(18, min(h - 10, mid_y - ny * 18))),
-            )
-            cv2.putText(canvas, "IN", in_pt, cv2.FONT_HERSHEY_SIMPLEX, 0.5, (120, 245, 160), 2, cv2.LINE_AA)
-            cv2.putText(canvas, "OUT", out_pt, cv2.FONT_HERSHEY_SIMPLEX, 0.5, (130, 175, 255), 2, cv2.LINE_AA)
+        # 2. Scan box: vehicles are counted when their anchor point enters it.
+        zx1, zy1 = int(round(zone_config.x1 * w)), int(round(zone_config.y1 * h))
+        zx2, zy2 = int(round(zone_config.x2 * w)), int(round(zone_config.y2 * h))
+        flashing = (result.timestamp_sec - self._last_entry_ts) <= 0.35
+        zone_color = (80, 255, 255) if flashing else (240, 240, 240)
+        zone_thickness = 4 if flashing else 2
+        if zx2 > zx1 and zy2 > zy1:
+            sub_zone = canvas[zy1:zy2, zx1:zx2]
+            zone_fill = np.full_like(sub_zone, zone_color)
+            cv2.addWeighted(zone_fill, 0.12, sub_zone, 0.88, 0.0, dst=sub_zone)
+        cv2.rectangle(canvas, (zx1, zy1), (zx2, zy2), zone_color, zone_thickness, lineType=cv2.LINE_AA)
+        cv2.putText(
+            canvas,
+            "SCAN",
+            (max(4, zx1 + 6), min(h - 6, zy1 + 20)),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.5,
+            zone_color,
+            2,
+            cv2.LINE_AA,
+        )
 
         # 3. Tracked vehicles: trajectory trails, bounding boxes, anchor dots, and clamped labels.
         for vehicle in result.vehicles:
@@ -157,11 +146,7 @@ class FrameAnnotator:
                     f"Det: {result.current_detected_count} | ROI: {result.traffic.vehicles_in_roi} "
                     f"({result.traffic.roi_occupancy_ratio * 100:.1f}%)"
                 ),
-                (
-                    f"Counted: {result.counts.total_counted} "
-                    f"(In {result.counts.incoming_count} / Out {result.counts.outgoing_count}) | "
-                    f"FPS: {result.inference_fps:.1f}"
-                ),
+                f"Counted: {result.counts.total_counted} | FPS: {result.inference_fps:.1f}",
             ]
             hud_w = min(w - 20, 440)
             hud_h = 74

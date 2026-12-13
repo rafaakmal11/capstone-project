@@ -106,11 +106,12 @@ def test_health_and_config_endpoints(monkeypatch, tmp_path: Path) -> None:
                     "imgsz": 480,
                     "frame_stride": 2,
                 },
-                "counting_line": {
-                    "line_id": "entry_line",
-                    "p1": [0.1, 0.5],
-                    "p2": [0.9, 0.5],
-                    "invert_direction": True,
+                "counting_zone": {
+                    "zone_id": "entry_box",
+                    "x1": 0.1,
+                    "y1": 0.4,
+                    "x2": 0.9,
+                    "y2": 0.6,
                 },
             },
         )
@@ -118,7 +119,8 @@ def test_health_and_config_endpoints(monkeypatch, tmp_path: Path) -> None:
         updated = r_put.json()
         assert updated["detection"]["model_name"] == "yolov8s"
         assert updated["detection"]["conf_threshold"] == 0.42
-        assert updated["counting_line"]["invert_direction"] is True
+        assert updated["counting_zone"]["zone_id"] == "entry_box"
+        assert updated["counting_zone"]["y2"] == 0.6
 
         # Invalid thresholds must return 422.
         r_bad = client.put(

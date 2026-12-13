@@ -3,8 +3,9 @@ from typing import Literal
 
 VehicleCategory = Literal["car", "motorcycle", "bus", "truck"]
 TrafficCondition = Literal["Low / Smooth", "Medium / Moderate", "High / Congested"]
-Direction = Literal["incoming", "outgoing"]
 ModelPreset = Literal["yolov8n", "yolov8s"]
+
+MIN_ZONE_SIDE = 0.03
 
 VEHICLE_CATEGORIES: tuple[VehicleCategory, ...] = ("car", "motorcycle", "bus", "truck")
 
@@ -42,20 +43,21 @@ class DetectionConfig:
 
 
 @dataclass(slots=True)
-class CountingLineConfig:
-    line_id: str = "main_line"
-    p1: tuple[float, float] = (0.08, 0.66)
-    p2: tuple[float, float] = (0.92, 0.66)
-    invert_direction: bool = False
+class CountingZoneConfig:
+    """Rectangular scan box in normalized coordinates. A tracked vehicle is counted once when it enters."""
+
+    zone_id: str = "scan_box"
+    x1: float = 0.15
+    y1: float = 0.58
+    x2: float = 0.85
+    y2: float = 0.74
 
     def __post_init__(self) -> None:
-        for pt in (self.p1, self.p2):
-            if not (0.0 <= pt[0] <= 1.0 and 0.0 <= pt[1] <= 1.0):
-                raise ValueError("Counting line coordinates must be normalized within [0.0, 1.0]")
-        dx = self.p2[0] - self.p1[0]
-        dy = self.p2[1] - self.p1[1]
-        if (dx * dx + dy * dy) < 1e-6:
-            raise ValueError("Counting line endpoints must not be identical")
+        for value in (self.x1, self.y1, self.x2, self.y2):
+            if not 0.0 <= value <= 1.0:
+                raise ValueError("Scan box coordinates must be normalized within [0.0, 1.0]")
+        if (self.x2 - self.x1) < MIN_ZONE_SIDE or (self.y2 - self.y1) < MIN_ZONE_SIDE:
+            raise ValueError(f"Scan box must be at least {MIN_ZONE_SIDE} wide and tall (x1 < x2, y1 < y2)")
 
 
 @dataclass(slots=True)
@@ -113,7 +115,7 @@ class DensityAndClassificationConfig:
 @dataclass(slots=True)
 class PipelineConfig:
     detection: DetectionConfig = field(default_factory=DetectionConfig)
-    counting_line: CountingLineConfig = field(default_factory=CountingLineConfig)
+    counting_zone: CountingZoneConfig = field(default_factory=CountingZoneConfig)
     roi: ROIConfig = field(default_factory=ROIConfig)
     analysis: DensityAndClassificationConfig = field(default_factory=DensityAndClassificationConfig)
     max_trajectory_length: int = 30
@@ -141,24 +143,19 @@ class TrackedVehicle:
 
 
 @dataclass(slots=True, frozen=True)
-class LineCrossingEvent:
-    line_id: str
+class ZoneEntryEvent:
+    zone_id: str
     track_id: int
     category: VehicleCategory
-    direction: Direction
     frame_index: int
     timestamp_sec: float
-    crossing_xy: tuple[float, float]
+    entry_xy: tuple[float, float]
 
 
 @dataclass(slots=True)
 class CountingSnapshot:
     total_counted: int
-    incoming_count: int
-    outgoing_count: int
     by_category: dict[VehicleCategory, int]
-    incoming_by_category: dict[VehicleCategory, int]
-    outgoing_by_category: dict[VehicleCategory, int]
 
 
 @dataclass(slots=True, frozen=True)
@@ -186,6 +183,6 @@ class FrameAnalysisResult:
     current_detected_count: int
     current_by_category: dict[VehicleCategory, int]
     vehicles: list[TrackedVehicle]
-    new_crossings: list[LineCrossingEvent]
+    new_entries: list[ZoneEntryEvent]
     counts: CountingSnapshot
     traffic: TrafficDensitySnapshot

@@ -12,11 +12,12 @@ export interface DetectionConfig {
   prefer_mps: boolean;
 }
 
-export interface CountingLineConfig {
-  line_id: string;
-  p1: [number, number];
-  p2: [number, number];
-  invert_direction: boolean;
+export interface CountingZoneConfig {
+  zone_id: string;
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
 }
 
 export interface ROIConfig {
@@ -41,7 +42,7 @@ export interface DensityAndClassificationConfig {
 
 export interface PipelineConfig {
   detection: DetectionConfig;
-  counting_line: CountingLineConfig;
+  counting_zone: CountingZoneConfig;
   roi: ROIConfig;
   analysis: DensityAndClassificationConfig;
   max_trajectory_length: number;
@@ -59,11 +60,7 @@ export interface VideoMetadata {
 
 export interface CountingSnapshot {
   total_counted: number;
-  incoming_count: number;
-  outgoing_count: number;
   by_category: Record<VehicleCategory, number>;
-  incoming_by_category: Record<VehicleCategory, number>;
-  outgoing_by_category: Record<VehicleCategory, number>;
 }
 
 export interface TrafficDensitySnapshot {
@@ -167,8 +164,6 @@ export interface SessionSummary {
   started_at: string;
   ended_at: string | null;
   total_counted: number;
-  incoming_count: number;
-  outgoing_count: number;
   car_count: number;
   motorcycle_count: number;
   bus_count: number;
@@ -193,11 +188,7 @@ export interface SnapshotRecord {
   traffic_condition: string;
   inference_fps: number;
   total_counted: number;
-  incoming_count: number;
-  outgoing_count: number;
   interval_total_counted: number;
-  interval_incoming_count: number;
-  interval_outgoing_count: number;
   car_count: number;
   motorcycle_count: number;
   bus_count: number;
@@ -214,8 +205,6 @@ export interface AnalyticsSummary {
   total_sessions: number;
   total_snapshots: number;
   total_counted: number;
-  incoming_count: number;
-  outgoing_count: number;
   by_category: Record<VehicleCategory, number>;
   avg_density_score: number;
   peak_density_score: number;

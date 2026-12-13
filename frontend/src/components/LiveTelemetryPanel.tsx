@@ -48,10 +48,6 @@ export function LiveTelemetryPanel({ liveState }: LiveTelemetryPanelProps) {
   const highThresh = config?.analysis.high_threshold ?? 65;
 
   const totalCounted = telemetry?.counts.total_counted ?? 0;
-  const incomingCount = telemetry?.counts.incoming_count ?? 0;
-  const outgoingCount = telemetry?.counts.outgoing_count ?? 0;
-  const incomingPct = totalCounted > 0 ? Math.round((incomingCount / totalCounted) * 100) : 0;
-  const outgoingPct = totalCounted > 0 ? 100 - incomingPct : 0;
 
   return (
     <aside
@@ -165,55 +161,18 @@ export function LiveTelemetryPanel({ liveState }: LiveTelemetryPanelProps) {
         </p>
       </section>
 
-      {/* 2. Directional Vehicle Counts & Category Breakdown */}
+      {/* 2. Vehicle Counts & Category Breakdown */}
       <section className="panel-surface p-5 flex flex-col gap-4">
         <div className="flex items-baseline justify-between gap-3">
           <div>
             <h3 className="text-base font-semibold m-0">Total Vehicles Counted</h3>
             <p className="text-sm m-0 mt-0.5" style={{ color: "var(--text-secondary)" }}>
-              Vehicles crossing the virtual counting line this session
+              Each vehicle is counted once when it enters the scan box
             </p>
           </div>
           <p className="text-3xl font-bold font-mono-num m-0">
             {telemetry ? totalCounted : "--"}
           </p>
-        </div>
-
-        {/* Readable Incoming vs Outgoing side-by-side summary */}
-        <div
-          className="grid grid-cols-2 gap-3 pt-3 border-t"
-          style={{ borderColor: "var(--border-subtle)" }}
-        >
-          <div>
-            <span className="text-sm font-medium block" style={{ color: "var(--chart-in)" }}>
-              Incoming (IN)
-            </span>
-            <span className="text-2xl font-bold font-mono-num">
-              {telemetry ? incomingCount : "--"}
-            </span>
-            <span className="text-sm font-mono-num ml-1.5" style={{ color: "var(--text-secondary)" }}>
-              {telemetry ? `(${incomingPct}%)` : ""}
-            </span>
-          </div>
-          <div className="text-right">
-            <span className="text-sm font-medium block" style={{ color: "var(--chart-out)" }}>
-              Outgoing (OUT)
-            </span>
-            <span className="text-2xl font-bold font-mono-num">
-              {telemetry ? outgoingCount : "--"}
-            </span>
-            <span className="text-sm font-mono-num ml-1.5" style={{ color: "var(--text-secondary)" }}>
-              {telemetry ? `(${outgoingPct}%)` : ""}
-            </span>
-          </div>
-        </div>
-
-        <div
-          className="h-3 w-full rounded-[3px] overflow-hidden flex"
-          style={{ backgroundColor: "var(--bg-elevated)" }}
-        >
-          <div style={{ width: `${incomingPct}%`, backgroundColor: "var(--chart-in)" }} />
-          <div style={{ width: `${outgoingPct}%`, backgroundColor: "var(--chart-out)" }} />
         </div>
 
         {/* Category breakdown rows with matching box color swatches */}

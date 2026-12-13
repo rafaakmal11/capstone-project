@@ -8,7 +8,7 @@ from app.cv.detector import DetectionEngine
 from app.cv.pipeline_worker import PipelineWorker, TrafficPipeline
 from app.cv.types import (
     CATEGORY_TO_COCO_CLASS,
-    CountingLineConfig,
+    CountingZoneConfig,
     Detection,
     DetectionConfig,
     FrameAnalysisResult,
@@ -70,7 +70,7 @@ def test_traffic_pipeline_stride_and_end_to_end(monkeypatch, tmp_path: Path) -> 
 
     cfg = PipelineConfig(
         detection=DetectionConfig(frame_stride=2),
-        counting_line=CountingLineConfig(p1=(0.1, 0.55), p2=(0.9, 0.55)),
+        counting_zone=CountingZoneConfig(x1=0.1, y1=0.5, x2=0.9, y2=0.6),
         roi=ROIConfig(polygon=[(0.1, 0.2), (0.9, 0.2), (0.9, 0.9), (0.1, 0.9)]),
     )
     pipeline = TrafficPipeline(config=cfg, auto_download=False)
@@ -98,7 +98,6 @@ def test_traffic_pipeline_stride_and_end_to_end(monkeypatch, tmp_path: Path) -> 
     assert results[1].inference_latency_ms == 0.0
     assert results[2].inference_ran is True
     assert results[-1].counts.total_counted == 1
-    assert results[-1].counts.incoming_count == 1
     assert results[-1].counts.by_category["car"] == 1
     assert annotated_last is not None and annotated_last.shape == (360, 640, 3)
 
