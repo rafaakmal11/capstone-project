@@ -4,17 +4,30 @@ from pathlib import Path
 import re
 import threading
 from typing import BinaryIO
+from urllib.parse import urlsplit
 import uuid
 
 from ..config import AppSettings
 from ..cv.annotator import FrameAnnotator
 from ..cv.pipeline_worker import PipelineWorker, TrafficPipeline, WorkerStatus
 from ..cv.types import FrameAnalysisResult, PipelineConfig
-from ..cv.video_input import VideoInputManager, VideoSourceError, parse_video_source
+from ..cv.video_input import (
+    VideoInputManager,
+    VideoSourceError,
+    parse_video_source,
+    redact_stream_url,
+    summarize_stream_label,
+    validate_and_redact_stream_url,
+)
 from ..db.stats_manager import StatisticsManager
 from ..schemas import (
+    CctvCreateRequest,
+    CctvProbeResponse,
     CurrentSessionStatusSchema,
     LiveTelemetrySchema,
+    PantauSemarCameraSchema,
+    PantauSemarCatalogResponse,
+    PantauSemarCategoryItemSchema,
     PipelineConfigSchema,
     PipelineConfigUpdateSchema,
     StartSessionRequest,
@@ -22,6 +35,7 @@ from ..schemas import (
     VideoMetadataSchema,
     VideoSourceItemSchema,
 )
+from .pantausemar import PANTAUSEMAR_CATEGORIES, PantauSemarCatalogService
 
 ALLOWED_VIDEO_EXTENSIONS = {".mp4", ".avi", ".mov", ".mkv", ".webm"}
 _SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
@@ -35,18 +49,35 @@ class InvalidSourceError(ValueError):
     """Raised when a requested video source or uploaded file is invalid."""
 
 
+class ExternalCatalogError(RuntimeError):
+    """Raised when an external public CCTV catalog cannot be reached."""
+
+
+def _reject_pantausemar_webpage_url(raw_url: str) -> None:
+    parts = urlsplit(raw_url.strip())
+    host = (parts.hostname or "").lower()
+    if host == "pantausemar.semarangkota.go.id":
+        raise InvalidSourceError(
+            "This URL is the PANTAUSEMAR web dashboard page, not a direct video stream. "
+            "Select a camera from the built-in PANTAUSEMAR Kota Semarang tab or paste its "
+            "https://livepantau.semarangkota.go.id/<uuid>/index.m3u8 stream URL."
+        )
+
+
 class TrafficSessionManager:
-    """Coordinates the single CV PipelineWorker, live configuration, uploads, and SQLite sessions."""
+    """Coordinates the single CV PipelineWorker, live configuration, uploads, CCTV streams, and SQLite sessions."""
 
     def __init__(
         self,
         settings: AppSettings,
         stats_manager: StatisticsManager,
         pipeline_factory: Callable[[PipelineConfig], TrafficPipeline] | None = None,
+        pantausemar_service: PantauSemarCatalogService | None = None,
     ) -> None:
         self._settings = settings
         self._stats = stats_manager
         self._pipeline_factory = pipeline_factory
+        self._pantausemar = pantausemar_service or PantauSemarCatalogService()
         self._config: PipelineConfig = settings.default_pipeline_config()
 
         self._lock = threading.Lock()
@@ -56,6 +87,7 @@ class TrafficSessionManager:
         self._active_source_type: str | None = None
         self._active_source_label: str | None = None
         self._active_source_target: int | str | None = None
+        self._active_source_path: str | None = None
         self._active_loop_file: bool = True
 
     @property
@@ -73,6 +105,7 @@ class TrafficSessionManager:
                     models_dir=self._settings.models_dir,
                     auto_download=self._settings.auto_download_weights,
                     draw_hud=True,
+                    min_render_width=960,
                 )
             self._worker = PipelineWorker(
                 pipeline=pipeline,
@@ -123,6 +156,28 @@ class TrafficSessionManager:
                 raise InvalidSourceError(str(exc)) from exc
             return target, "webcam", label, label
 
+        if cleaned.lower().startswith("cctv:"):
+            suffix = cleaned.split(":", 1)[1].strip()
+            if not suffix.isdigit():
+                raise InvalidSourceError(f"Invalid saved CCTV identifier: {cleaned}")
+            row = self._stats.get_cctv_source(int(suffix))
+            if row is None:
+                raise SourceNotFoundError(f"Saved CCTV camera not found: {cleaned}")
+            try:
+                masked = validate_and_redact_stream_url(row.stream_url)
+            except VideoSourceError as exc:
+                raise InvalidSourceError(str(exc)) from exc
+            return row.stream_url, "cctv", row.name, masked
+
+        if source_type == "cctv" or "://" in cleaned:
+            _reject_pantausemar_webpage_url(cleaned)
+            try:
+                masked = validate_and_redact_stream_url(cleaned)
+                label = summarize_stream_label(cleaned)
+            except VideoSourceError as exc:
+                raise InvalidSourceError(str(exc)) from exc
+            return cleaned, "cctv", label, masked
+
         if source_type == "sample":
             path = self._resolve_contained_file(self._settings.samples_dir, cleaned)
             return str(path), "sample", path.name, str(path)
@@ -148,12 +203,17 @@ class TrafficSessionManager:
 
     def start_session(self, req: StartSessionRequest) -> CurrentSessionStatusSchema:
         target, resolved_type, label, source_path = self._resolve_source(req.source, req.source_type)
+        custom_name = (req.name or "").strip()
+        if resolved_type == "cctv" and custom_name and not req.source.strip().lower().startswith("cctv:"):
+            label = custom_name
+
+        effective_loop_file = False if resolved_type in ("webcam", "cctv") else req.loop_file
 
         # Close any currently running session before starting the new one.
         self.stop_session()
 
         config_dict = PipelineConfigSchema.from_dataclass(self._config).model_dump()
-        session_name = (req.name or "").strip() or (
+        session_name = custom_name or (
             f"{label} @ {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}"
         )
 
@@ -174,9 +234,10 @@ class TrafficSessionManager:
             self._active_source_type = resolved_type
             self._active_source_label = label
             self._active_source_target = target
-            self._active_loop_file = req.loop_file
+            self._active_source_path = source_path
+            self._active_loop_file = effective_loop_file
 
-        worker.start(source=target, loop_file=req.loop_file, realtime_pace=req.realtime_pace)
+        worker.start(source=target, loop_file=effective_loop_file, realtime_pace=req.realtime_pace)
         return self.get_live_status()
 
     def stop_session(self) -> CurrentSessionStatusSchema:
@@ -200,6 +261,7 @@ class TrafficSessionManager:
             source_type = self._active_source_type
             source_label = self._active_source_label
             source_target = self._active_source_target
+            source_path = self._active_source_path
             cfg = self._config
 
         if worker is None:
@@ -212,12 +274,17 @@ class TrafficSessionManager:
             self._stats.close_session(prev_session_id, status="stopped")
 
         if is_active and source_type is not None and source_label is not None and source_target is not None:
+            safe_path = source_path or (
+                redact_stream_url(str(source_target))
+                if source_type == "cctv"
+                else str(source_target)
+            )
             new_name = f"{source_label} (Reset {datetime.now(timezone.utc).strftime('%H:%M:%S UTC')})"
             new_db = self._stats.create_session(
                 name=new_name,
                 source_type=source_type,
                 source_label=source_label,
-                source_path=str(source_target),
+                source_path=safe_path,
                 model_name=cfg.detection.model_name,
                 config_dict=PipelineConfigSchema.from_dataclass(cfg).model_dump(),
             )
@@ -304,6 +371,18 @@ class TrafficSessionManager:
                         )
                     )
 
+        for row in self._stats.list_cctv_sources():
+            items.append(
+                VideoSourceItemSchema(
+                    id=f"cctv:{row.id}",
+                    label=row.name,
+                    source_type="cctv",
+                    source=f"cctv:{row.id}",
+                    size_bytes=None,
+                    masked_url=redact_stream_url(row.stream_url),
+                )
+            )
+
         items.append(
             VideoSourceItemSchema(
                 id="webcam:0",
@@ -314,6 +393,92 @@ class TrafficSessionManager:
             )
         )
         return items
+
+    def probe_cctv_stream(self, stream_url: str) -> CctvProbeResponse:
+        cleaned = stream_url.strip()
+        _reject_pantausemar_webpage_url(cleaned)
+        try:
+            masked = validate_and_redact_stream_url(cleaned)
+            with VideoInputManager(cleaned, loop_file=False) as probe:
+                meta = probe.metadata
+        except VideoSourceError as exc:
+            raise InvalidSourceError(str(exc)) from exc
+
+        return CctvProbeResponse(
+            reachable=True,
+            masked_url=masked,
+            metadata=VideoMetadataSchema.from_dataclass(meta),
+        )
+
+    def add_cctv_source(self, req: CctvCreateRequest) -> VideoSourceItemSchema:
+        name = req.name.strip()
+        if not name:
+            raise InvalidSourceError("Camera name must not be empty")
+        cleaned_url = req.stream_url.strip()
+        _reject_pantausemar_webpage_url(cleaned_url)
+        try:
+            masked = validate_and_redact_stream_url(cleaned_url)
+            if req.verify_connection:
+                with VideoInputManager(cleaned_url, loop_file=False):
+                    pass
+        except VideoSourceError as exc:
+            raise InvalidSourceError(str(exc)) from exc
+
+        row = self._stats.create_cctv_source(name=name, stream_url=cleaned_url)
+        return VideoSourceItemSchema(
+            id=f"cctv:{row.id}",
+            label=row.name,
+            source_type="cctv",
+            source=f"cctv:{row.id}",
+            size_bytes=None,
+            masked_url=masked,
+        )
+
+    def remove_cctv_source(self, cctv_id: int) -> None:
+        if not self._stats.delete_cctv_source(cctv_id):
+            raise SourceNotFoundError(f"Saved CCTV camera {cctv_id} not found")
+
+    def list_pantausemar_cameras(
+        self,
+        category: str = "lalin",
+        page: int = 1,
+        q: str | None = None,
+    ) -> PantauSemarCatalogResponse:
+        try:
+            res = self._pantausemar.list_cameras(
+                category_key=category,
+                page=page,
+                search_query=q,
+            )
+        except Exception as exc:
+            raise ExternalCatalogError(
+                f"Unable to reach PANTAUSEMAR Kota Semarang catalog: {exc}"
+            ) from exc
+
+        categories = [
+            PantauSemarCategoryItemSchema(key=key, label=label)
+            for key, (_, label) in PANTAUSEMAR_CATEGORIES.items()
+        ]
+        cameras = [
+            PantauSemarCameraSchema(
+                id=cam.id,
+                title=cam.title,
+                category_key=cam.category_key,
+                category_label=cam.category_label,
+                status=cam.status,
+                stream_url=cam.stream_url,
+            )
+            for cam in res.cameras
+        ]
+        return PantauSemarCatalogResponse(
+            category_key=res.category_key,
+            category_label=res.category_label,
+            page=res.page,
+            total_pages=res.total_pages,
+            total_streams=res.total_streams,
+            categories=categories,
+            cameras=cameras,
+        )
 
     def save_uploaded_video(self, filename: str, stream: BinaryIO) -> UploadVideoResponse:
         original_name = Path(filename or "").name
@@ -418,11 +583,14 @@ class TrafficSessionManager:
                 return jpeg
             raise InvalidSourceError("Start webcam monitoring first to capture a live camera preview frame.")
 
-        with VideoInputManager(target, loop_file=False) as mgr:
-            ok, frame, _, _ = mgr.read()
-            if not ok or frame is None:
-                raise InvalidSourceError(f"Unable to decode preview frame from {raw_source}")
-            return FrameAnnotator.encode_jpeg(frame, quality=self._settings.jpeg_quality)
+        try:
+            with VideoInputManager(target, loop_file=False) as mgr:
+                ok, frame, _, _ = mgr.read()
+                if not ok or frame is None:
+                    raise InvalidSourceError(f"Unable to decode preview frame from {redact_stream_url(str(target)) if resolved_type == 'cctv' else raw_source}")
+                return FrameAnnotator.encode_jpeg(frame, quality=self._settings.jpeg_quality)
+        except VideoSourceError as exc:
+            raise InvalidSourceError(str(exc)) from exc
 
     def get_latest_frame(self) -> tuple[bytes | None, int, WorkerStatus]:
         with self._lock:

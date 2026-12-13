@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { api, formatSourceOptionLabel } from "../api/client";
+import { CctvConnectPanel } from "../components/CctvConnectPanel";
 import { GeometryEditor } from "../components/GeometryEditor";
-import { PlayIcon, ResetIcon, UploadIcon } from "../components/Icons";
+import { LiveCameraIcon, PlayIcon, ResetIcon, UploadIcon } from "../components/Icons";
 import { StateBanner } from "../components/StateBanner";
 import type {
   CurrentSessionStatus,
@@ -29,6 +30,7 @@ export function SettingsPage({
 
   const [loading, setLoading] = useState<boolean>(draft === null);
   const [saving, setSaving] = useState<boolean>(false);
+  const [showCctv, setShowCctv] = useState<boolean>(false);
   const [uploading, setUploading] = useState<boolean>(false);
   const [startingSource, setStartingSource] = useState<boolean>(false);
 
@@ -177,6 +179,30 @@ export function SettingsPage({
     }
   };
 
+  const refreshSources = async (selectId?: string) => {
+    const updated = await api.listSources();
+    setSources(updated);
+    if (selectId) setSelectedSourceId(selectId);
+  };
+
+  const handleStartCctv = async (source: string, name: string) => {
+    if (isDirty && draft && !thresholdGapInvalid) {
+      const updated = await api.updateConfig(draft);
+      setSavedConfig(updated);
+      setDraft(updated);
+    }
+    const next = await api.startSession({
+      source,
+      source_type: "cctv",
+      name,
+      loop_file: false,
+      realtime_pace: true,
+    });
+    await refreshSources();
+    onStateUpdate(next);
+    onGoToLive();
+  };
+
   const handleStartSelected = async () => {
     if (!selectedSource) return;
     setStartingSource(true);
@@ -190,7 +216,7 @@ export function SettingsPage({
       const next = await api.startSession({
         source: selectedSource.source,
         source_type: selectedSource.source_type,
-        loop_file: selectedSource.source_type !== "webcam",
+        loop_file: selectedSource.source_type !== "webcam" && selectedSource.source_type !== "cctv",
         realtime_pace: true,
       });
       onStateUpdate(next);
@@ -275,7 +301,17 @@ export function SettingsPage({
                 ))}
               </select>
             </div>
-            <div>
+            <div className="flex flex-wrap gap-2.5">
+              <button
+                type="button"
+                onClick={() => setShowCctv((v) => !v)}
+                aria-expanded={showCctv}
+                aria-controls="settings-cctv-region"
+                className="btn-secondary"
+              >
+                <LiveCameraIcon />
+                <span>{showCctv ? "Hide CCTV" : "Connect CCTV"}</span>
+              </button>
               <button
                 type="button"
                 onClick={handleStartSelected}
@@ -316,6 +352,18 @@ export function SettingsPage({
           </form>
         </div>
       </section>
+
+      {showCctv ? (
+        <div id="settings-cctv-region">
+          <CctvConnectPanel
+            sources={sources}
+            disabled={startingSource}
+            onSourcesChanged={refreshSources}
+            onStartLive={handleStartCctv}
+            onClose={() => setShowCctv(false)}
+          />
+        </div>
+      ) : null}
 
       {/* Step 2 & 3: Main configuration form */}
       <form onSubmit={handleSaveConfig} className="flex flex-col gap-6">

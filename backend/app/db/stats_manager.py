@@ -12,7 +12,7 @@ from sqlalchemy import desc, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from ..cv.types import FrameAnalysisResult, LineCrossingEvent
-from .models import CrossingEvent, MonitoringSession, TrafficSnapshot
+from .models import CctvSource, CrossingEvent, MonitoringSession, TrafficSnapshot
 
 ALL_CONDITIONS: tuple[str, ...] = (
     "Low / Smooth",
@@ -535,3 +535,34 @@ class StatisticsManager:
                 )
 
         return buf.getvalue()
+
+    def list_cctv_sources(self) -> list[CctvSource]:
+        stmt = select(CctvSource).order_by(desc(CctvSource.created_at), desc(CctvSource.id))
+        with self._session_factory() as db:
+            return list(db.scalars(stmt).all())
+
+    def get_cctv_source(self, cctv_id: int) -> CctvSource | None:
+        with self._session_factory() as db:
+            return db.get(CctvSource, cctv_id)
+
+    def create_cctv_source(self, name: str, stream_url: str) -> CctvSource:
+        record = CctvSource(
+            name=name.strip(),
+            stream_url=stream_url.strip(),
+            created_at=utc_now_naive(),
+        )
+        with self._session_factory() as db:
+            db.add(record)
+            db.commit()
+            db.refresh(record)
+        return record
+
+    def delete_cctv_source(self, cctv_id: int) -> bool:
+        with self._session_factory() as db:
+            row = db.get(CctvSource, cctv_id)
+            if row is None:
+                return False
+            db.delete(row)
+            db.commit()
+            return True
+

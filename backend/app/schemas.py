@@ -187,6 +187,7 @@ class PipelineConfigUpdateSchema(BaseModel):
 class VideoMetadataSchema(BaseModel):
     source_label: str
     is_live_camera: bool
+    is_network_stream: bool = False
     width: int
     height: int
     fps: float
@@ -197,6 +198,7 @@ class VideoMetadataSchema(BaseModel):
         return cls(
             source_label=meta.source_label,
             is_live_camera=meta.is_live_camera,
+            is_network_stream=meta.is_network_stream,
             width=meta.width,
             height=meta.height,
             fps=meta.fps,
@@ -287,8 +289,8 @@ class CurrentSessionStatusSchema(BaseModel):
 
 
 class StartSessionRequest(BaseModel):
-    source: str = Field(..., min_length=1, max_length=512)
-    source_type: Literal["auto", "sample", "upload", "file", "webcam"] = "auto"
+    source: str = Field(..., min_length=1, max_length=1024)
+    source_type: Literal["auto", "sample", "upload", "file", "webcam", "cctv"] = "auto"
     name: str | None = Field(default=None, max_length=160)
     loop_file: bool = True
     realtime_pace: bool = True
@@ -297,9 +299,50 @@ class StartSessionRequest(BaseModel):
 class VideoSourceItemSchema(BaseModel):
     id: str
     label: str
-    source_type: Literal["sample", "upload", "webcam"]
+    source_type: Literal["sample", "upload", "webcam", "cctv"]
     source: str
     size_bytes: int | None = None
+    masked_url: str | None = None
+
+
+class CctvProbeRequest(BaseModel):
+    stream_url: str = Field(..., min_length=1, max_length=1024)
+
+
+class CctvProbeResponse(BaseModel):
+    reachable: bool = True
+    masked_url: str
+    metadata: VideoMetadataSchema
+
+
+class CctvCreateRequest(BaseModel):
+    name: str = Field(..., min_length=1, max_length=160)
+    stream_url: str = Field(..., min_length=1, max_length=1024)
+    verify_connection: bool = True
+
+
+class PantauSemarCategoryItemSchema(BaseModel):
+    key: str
+    label: str
+
+
+class PantauSemarCameraSchema(BaseModel):
+    id: str
+    title: str
+    category_key: str
+    category_label: str
+    status: str
+    stream_url: str
+
+
+class PantauSemarCatalogResponse(BaseModel):
+    category_key: str
+    category_label: str
+    page: int
+    total_pages: int
+    total_streams: int
+    categories: list[PantauSemarCategoryItemSchema]
+    cameras: list[PantauSemarCameraSchema]
 
 
 class SourcesListResponse(BaseModel):

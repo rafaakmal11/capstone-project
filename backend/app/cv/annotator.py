@@ -28,8 +28,9 @@ CONDITION_COLORS_BGR: dict[TrafficCondition, tuple[int, int, int]] = {
 class FrameAnnotator:
     """Renders ROI polygon, counting line, tracked vehicles, trajectories, and HUD onto video frames."""
 
-    def __init__(self, draw_hud: bool = True) -> None:
+    def __init__(self, draw_hud: bool = True, min_render_width: int = 0) -> None:
         self._draw_hud = draw_hud
+        self._min_render_width = max(0, int(min_render_width))
         self._last_crossing_ts: float = -10.0
 
     def reset(self) -> None:
@@ -42,7 +43,15 @@ class FrameAnnotator:
         roi_config: ROIConfig,
         line_config: CountingLineConfig,
     ) -> np.ndarray:
-        canvas = frame.copy()
+        orig_h, orig_w = frame.shape[:2]
+        if self._min_render_width > orig_w and orig_w > 0:
+            scale = self._min_render_width / float(orig_w)
+            target_w = self._min_render_width
+            target_h = max(2, int(round(orig_h * scale)))
+            canvas = cv2.resize(frame, (target_w, target_h), interpolation=cv2.INTER_LINEAR)
+        else:
+            scale = 1.0
+            canvas = frame.copy()
         h, w = canvas.shape[:2]
 
         if result.new_crossings:
@@ -102,19 +111,19 @@ class FrameAnnotator:
             color = CATEGORY_COLORS_BGR[vehicle.category]
             if len(vehicle.trajectory) >= 2:
                 trail_pts = np.array(
-                    [[int(round(px)), int(round(py))] for px, py in vehicle.trajectory],
+                    [[int(round(px * scale)), int(round(py * scale))] for px, py in vehicle.trajectory],
                     dtype=np.int32,
                 )
                 cv2.polylines(canvas, [trail_pts], isClosed=False, color=color, thickness=2, lineType=cv2.LINE_AA)
 
-            x1, y1, x2, y2 = (int(round(v)) for v in vehicle.bbox_xyxy)
+            x1, y1, x2, y2 = (int(round(v * scale)) for v in vehicle.bbox_xyxy)
             x1 = max(0, min(w - 1, x1))
             y1 = max(0, min(h - 1, y1))
             x2 = max(0, min(w - 1, x2))
             y2 = max(0, min(h - 1, y2))
             cv2.rectangle(canvas, (x1, y1), (x2, y2), color, 2)
 
-            ax, ay = int(round(vehicle.anchor_xy[0])), int(round(vehicle.anchor_xy[1]))
+            ax, ay = int(round(vehicle.anchor_xy[0] * scale)), int(round(vehicle.anchor_xy[1] * scale))
             cv2.circle(canvas, (max(0, min(w - 1, ax)), max(0, min(h - 1, ay))), 4, color, -1, lineType=cv2.LINE_AA)
 
             label = f"#{vehicle.track_id} {vehicle.category.capitalize()} {vehicle.confidence:.2f}"

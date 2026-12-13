@@ -44,6 +44,7 @@ class TrafficPipeline:
         models_dir: Path | None = None,
         auto_download: bool = True,
         draw_hud: bool = True,
+        min_render_width: int = 0,
     ) -> None:
         self._config = config or PipelineConfig()
         self._detector = DetectionEngine(
@@ -60,7 +61,7 @@ class TrafficPipeline:
             roi_config=self._config.roi,
             analysis_config=self._config.analysis,
         )
-        self._annotator = FrameAnnotator(draw_hud=draw_hud)
+        self._annotator = FrameAnnotator(draw_hud=draw_hud, min_render_width=min_render_width)
 
         self._last_vehicles: list[TrackedVehicle] = []
         self._has_processed_frame = False
@@ -314,11 +315,34 @@ class PipelineWorker:
 
                 ok, frame, frame_index, timestamp_sec = video_mgr.read()
                 if not ok or frame is None:
-                    with self._lock:
-                        if not self._stop_event.is_set():
-                            self._status = "completed"
-                            final_status = "completed"
-                    break
+                    if meta.is_network_stream and not self._stop_event.is_set():
+                        recovered = False
+                        for retry_delay in (0.5, 1.0, 2.0):
+                            if self._stop_event.wait(timeout=retry_delay):
+                                break
+                            if video_mgr.reconnect():
+                                ok, frame, frame_index, timestamp_sec = video_mgr.read()
+                                if ok and frame is not None:
+                                    recovered = True
+                                    break
+                        if recovered and frame is not None:
+                            pass
+                        else:
+                            with self._lock:
+                                if not self._stop_event.is_set():
+                                    final_error = (
+                                        "Lost connection to CCTV stream and automatic reconnection failed."
+                                    )
+                                    self._status = "error"
+                                    self._error_message = final_error
+                                    final_status = "error"
+                            break
+                    else:
+                        with self._lock:
+                            if not self._stop_event.is_set():
+                                self._status = "completed"
+                                final_status = "completed"
+                        break
 
                 result, annotated = self._pipeline.process_frame(
                     frame=frame,

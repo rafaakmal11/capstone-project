@@ -1,6 +1,8 @@
 import type {
   AnalyticsSummary,
+  CctvProbeResponse,
   CurrentSessionStatus,
+  PantauSemarCatalog,
   PipelineConfig,
   SessionSummary,
   StartSessionPayload,
@@ -78,6 +80,7 @@ export function formatSourceOptionLabel(src: VideoSourceItem): string {
       ? ` (${(src.size_bytes / (1024 * 1024)).toFixed(1)} MB)`
       : "";
   if (src.source_type === "webcam") return `Live Camera: ${src.label}`;
+  if (src.source_type === "cctv") return `CCTV: ${src.label}`;
   if (src.source_type === "upload") return `Uploaded: ${src.label}${sizePart}`;
   return `Sample: ${src.label}${sizePart}`;
 }
@@ -129,6 +132,23 @@ export const api = {
       method: "POST",
       body: form,
     });
+  },
+  probeCctv: (stream_url: string) =>
+    requestJson<CctvProbeResponse>("/api/sources/cctv/probe", {
+      method: "POST",
+      body: JSON.stringify({ stream_url }),
+    }),
+  createCctv: (name: string, stream_url: string, verify_connection = true) =>
+    requestJson<VideoSourceItem>("/api/sources/cctv", {
+      method: "POST",
+      body: JSON.stringify({ name, stream_url, verify_connection }),
+    }),
+  deleteCctv: (cctvId: number) =>
+    requestJson<void>(`/api/sources/cctv/${cctvId}`, { method: "DELETE" }),
+  listPantauSemar: (params: { category: string; page: number; q?: string }) => {
+    const query = new URLSearchParams({ category: params.category, page: String(params.page) });
+    if (params.q) query.set("q", params.q);
+    return requestJson<PantauSemarCatalog>(`/api/sources/pantausemar?${query.toString()}`);
   },
   getConfig: () => requestJson<PipelineConfig>("/api/config"),
   updateConfig: (patch: Partial<PipelineConfig>) =>

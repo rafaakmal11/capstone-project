@@ -50,6 +50,7 @@ export interface PipelineConfig {
 export interface VideoMetadata {
   source_label: string;
   is_live_camera: boolean;
+  is_network_stream?: boolean;
   width: number;
   height: number;
   fps: number;
@@ -107,7 +108,7 @@ export interface CurrentSessionStatus {
 
 export interface StartSessionPayload {
   source: string;
-  source_type?: "auto" | "sample" | "upload" | "file" | "webcam";
+  source_type?: "auto" | "sample" | "upload" | "file" | "webcam" | "cctv";
   name?: string;
   loop_file?: boolean;
   realtime_pace?: boolean;
@@ -116,9 +117,35 @@ export interface StartSessionPayload {
 export interface VideoSourceItem {
   id: string;
   label: string;
-  source_type: "sample" | "upload" | "webcam";
+  source_type: "sample" | "upload" | "webcam" | "cctv";
   source: string;
   size_bytes: number | null;
+  masked_url?: string | null;
+}
+
+export interface CctvProbeResponse {
+  reachable: boolean;
+  masked_url: string;
+  metadata: VideoMetadata;
+}
+
+export interface PantauSemarCamera {
+  id: string;
+  title: string;
+  category_key: string;
+  category_label: string;
+  status: string;
+  stream_url: string;
+}
+
+export interface PantauSemarCatalog {
+  category_key: string;
+  category_label: string;
+  page: number;
+  total_pages: number;
+  total_streams: number;
+  categories: { key: string; label: string }[];
+  cameras: PantauSemarCamera[];
 }
 
 export interface UploadVideoResponse {

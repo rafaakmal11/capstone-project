@@ -125,3 +125,13 @@ class CrossingEvent(Base):
     video_timestamp_sec: Mapped[float] = mapped_column(Float, nullable=False)
 
     session: Mapped["MonitoringSession"] = relationship(back_populates="crossing_events")
+
+
+class CctvSource(Base):
+    __tablename__ = "cctv_sources"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(String(160), nullable=False)
+    stream_url: Mapped[str] = mapped_column(String(1024), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, index=True)
+

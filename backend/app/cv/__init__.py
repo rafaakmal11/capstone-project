@@ -25,7 +25,13 @@ from .types import (
     VehicleCategory,
     empty_category_counts,
 )
-from .video_input import VideoInputManager, VideoMetadata, VideoSourceError
+from .video_input import (
+    VideoInputManager,
+    VideoMetadata,
+    VideoSourceError,
+    is_network_stream_url,
+    redact_stream_url,
+)
 
 __all__ = [
     "COCO_CLASS_TO_CATEGORY",
@@ -59,4 +65,6 @@ __all__ = [
     "WorkerSnapshot",
     "WorkerStatus",
     "empty_category_counts",
+    "is_network_stream_url",
+    "redact_stream_url",
 ]

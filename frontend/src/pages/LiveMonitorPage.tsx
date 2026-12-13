@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { api, formatSourceOptionLabel } from "../api/client";
 import type { WsConnectionState } from "../api/useLiveTelemetry";
-import { PlayIcon, ResetIcon, StopIcon, UploadIcon } from "../components/Icons";
+import { CctvConnectPanel } from "../components/CctvConnectPanel";
+import { LiveCameraIcon, PlayIcon, ResetIcon, StopIcon, UploadIcon } from "../components/Icons";
 import { LiveTelemetryPanel } from "../components/LiveTelemetryPanel";
 import { StateBanner } from "../components/StateBanner";
 import { VideoStage } from "../components/VideoStage";
@@ -29,6 +30,7 @@ export function LiveMonitorPage({
   const [loopFile, setLoopFile] = useState<boolean>(true);
   const [busyAction, setBusyAction] = useState<"start" | "stop" | "reset" | "upload" | null>(null);
   const [feedback, setFeedback] = useState<{ kind: "error" | "success"; text: string } | null>(null);
+  const [showCctv, setShowCctv] = useState<boolean>(false);
   const [loadingSources, setLoadingSources] = useState<boolean>(true);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -43,7 +45,9 @@ export function LiveMonitorPage({
         setSelectedSourceId((prev) => {
           if (prev && list.some((s) => s.id === prev)) return prev;
           if (liveState?.source_label) {
-            const matchActive = list.find((s) => s.source === liveState.source_label);
+            const matchActive = list.find(
+              (s) => s.source === liveState.source_label || (s.source_type === "cctv" && s.label === liveState.source_label)
+            );
             if (matchActive) return matchActive.id;
           }
           const preferred = list.find((s) => s.source === "sample_video.mp4") ?? list[0];
@@ -67,7 +71,9 @@ export function LiveMonitorPage({
     isRunning &&
     selectedSource !== null &&
     liveState?.source_label !== null &&
-    selectedSource.source !== liveState?.source_label;
+    (selectedSource.source_type === "cctv" ? selectedSource.label : selectedSource.source) !==
+      liveState?.source_label;
+  const isLiveFeedSelected = selectedSource?.source_type === "webcam" || selectedSource?.source_type === "cctv";
 
   const handleStartSource = async (targetSource: VideoSourceItem | null = selectedSource) => {
     if (!targetSource) {
@@ -83,7 +89,8 @@ export function LiveMonitorPage({
       const next = await api.startSession({
         source: targetSource.source,
         source_type: targetSource.source_type,
-        loop_file: targetSource.source_type === "webcam" ? false : loopFile,
+        loop_file:
+          targetSource.source_type === "webcam" || targetSource.source_type === "cctv" ? false : loopFile,
         realtime_pace: true,
       });
       onStateUpdate(next);
@@ -95,6 +102,29 @@ export function LiveMonitorPage({
     } finally {
       setBusyAction(null);
     }
+  };
+
+  const refreshSources = async (selectId?: string) => {
+    const list = await api.listSources();
+    setSources(list);
+    if (selectId) setSelectedSourceId(selectId);
+  };
+
+  const handleStartCctv = async (source: string, name: string) => {
+    const next = await api.startSession({
+      source,
+      source_type: "cctv",
+      name,
+      loop_file: false,
+      realtime_pace: true,
+    });
+    onStateUpdate(next);
+    await refreshSources();
+    setShowCctv(false);
+    setFeedback({
+      kind: "success",
+      text: `Connecting to "${name}". The first frame can take a few seconds to arrive.`,
+    });
   };
 
   const handleStop = async () => {
@@ -254,6 +284,17 @@ export function LiveMonitorPage({
                 <UploadIcon />
                 <span>{busyAction === "upload" ? "Uploading..." : "Upload Video"}</span>
               </button>
+              <button
+                type="button"
+                onClick={() => setShowCctv((v) => !v)}
+                aria-expanded={showCctv}
+                aria-controls="cctv-connect-region"
+                disabled={connectionState === "disconnected"}
+                className="btn-secondary shrink-0"
+              >
+                <LiveCameraIcon />
+                <span>{showCctv ? "Hide CCTV" : "Connect CCTV"}</span>
+              </button>
             </div>
           </div>
 
@@ -262,7 +303,7 @@ export function LiveMonitorPage({
               type="checkbox"
               checked={loopFile}
               onChange={(e) => setLoopFile(e.target.checked)}
-              disabled={selectedSource?.source_type === "webcam"}
+              disabled={isLiveFeedSelected}
               className="w-4 h-4"
             />
             <span>Repeat video continuously</span>
@@ -315,6 +356,18 @@ export function LiveMonitorPage({
           </div>
         </div>
       </section>
+
+      {showCctv ? (
+        <div id="cctv-connect-region">
+          <CctvConnectPanel
+            sources={sources}
+            disabled={busyAction !== null || connectionState === "disconnected"}
+            onSourcesChanged={refreshSources}
+            onStartLive={handleStartCctv}
+            onClose={() => setShowCctv(false)}
+          />
+        </div>
+      ) : null}
 
       {/* Main workspace: video stage + live statistics */}
       <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1.6fr)_minmax(340px,1fr)] gap-5 items-start">

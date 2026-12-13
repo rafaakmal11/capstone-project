@@ -254,6 +254,9 @@ Open **http://127.0.0.1:5173/** in your browser. Interactive FastAPI OpenAPI doc
 | `GET /api/health` | Service health, worker status, active session ID, DB check |
 | `GET /api/sources` | List sample videos, uploaded videos, and `webcam:0` |
 | `POST /api/sources/upload` | Upload and OpenCV-probe a local video file |
+| `POST /api/sources/cctv/probe` | Open a CCTV stream URL and report resolution and FPS without saving it |
+| `POST /api/sources/cctv`, `DELETE /api/sources/cctv/{id}` | Save or remove a CCTV camera in SQLite (credentials masked in every response) |
+| `GET /api/sources/pantausemar` | Browse the public PANTAUSEMAR Kota Semarang camera catalog (`category`, `page`, `q`) |
 | `GET /api/sessions/current` | Current session status, metadata, live telemetry, and config |
 | `POST /api/sessions/start` | Validate source, create SQLite session, start shared worker |
 | `POST /api/sessions/stop` | Stop worker, flush final statistics, close DB session |
@@ -264,6 +267,23 @@ Open **http://127.0.0.1:5173/** in your browser. Interactive FastAPI OpenAPI doc
 | `GET /api/analytics/sessions`, `DELETE /api/analytics/sessions/{id}` | Filterable historical session list and safe deletion |
 | `GET /api/analytics/summary`, `GET /api/analytics/snapshots` | Aggregated counts, density trends, condition shares, timeline |
 | `GET /api/analytics/export/csv` | Download filtered historical snapshots as CSV |
+
+---
+
+## Connecting a CCTV Camera
+
+Open **Live Monitor** or **Settings** and click **Connect CCTV**. Two options:
+
+1. **PANTAUSEMAR Kota Semarang**: pick a public city camera (for example Kyai Saleh, Bangkong, Kalibanteng) from `pantausemar.semarangkota.go.id`. These are public HLS `.m3u8` feeds, so no login is needed.
+2. **Custom CCTV URL**: paste an `rtsp://`, `rtsps://`, `http://` (MJPEG), or `https://...m3u8` address. Use **Test Connection** to see the resolution and FPS before starting. A password in the URL is never returned by the API, stored in session history, or shown in error messages.
+
+Notes and limits:
+
+- Pasting the PANTAUSEMAR web page URL does not work. Choose a camera from the built-in browser instead.
+- Network streams do not loop. A dropped stream is retried up to 3 times (0.5s, 1s, 2s) before the session ends with an error.
+- Low-resolution feeds (for example 352x288) are upscaled to 960 px wide before overlays are drawn, so labels stay readable. Detection still runs on the original frame.
+- Only cameras you are allowed to view should be connected. RTSP cameras must be reachable from the machine running the backend.
+- Saved cameras keep the full URL (including password) in the local SQLite file `cctv_sources` table, so protect that file like any credential store.
 
 ---
 
