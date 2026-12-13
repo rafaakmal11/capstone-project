@@ -1,0 +1,17 @@
+.venv/
+__pycache__/
+.pytest_cache/
+*.py[cod]
+*.sqlite3
+*.db
+node_modules/
+dist/
+.env
+.antislop-pixel/
+backend/.ultralytics_cfg/
+backend/models/*.pt
+backend/models/*.onnx
+backend/data/samples/*.mp4
+backend/uploads/
+backend/data/*.db
+scripts/benchmark_cache/
